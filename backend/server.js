@@ -28,6 +28,11 @@ if (!process.env.API_KEY || process.env.API_KEY === 'YOUR_GEMINI_API_KEY_HERE') 
 }
 
 
+if (process.env.NODE_ENV === 'production' && !process.env.JWT_SECRET) {
+    console.error('FATAL ERROR: JWT_SECRET must be set in production.');
+    process.exit(1);
+}
+
 // Connect to database
 connectDB();
 
@@ -50,15 +55,14 @@ app.use(helmet({
   },
 }));
 
+// Allowed browser origins. Set CORS_ORIGINS to a comma-separated list of exact
+// origins (for example your Vercel domain). Localhost is always allowed for development.
 const allowedOrigins = [
   'http://localhost:3000',
-  'http://localhost:5173', // Vite dev server
-  'https://hotel-management-system-n5yt-1zoc4fmst-blen-bizuayehus-projects.vercel.app',
-  'https://hotel-management-system-n5yt-b67d3fv0b-blen-bizuayehus-projects.vercel.app',
-  // Allow all Vercel preview deployments for this project
-  /^https:\/\/hotel-management-system-n5yt-.*\.vercel\.app$/,
+  'http://localhost:5173',
+  'https://hotel-management-system-one-psi.vercel.app',
+  ...(process.env.CORS_ORIGINS || '').split(',').map(o => o.trim()).filter(Boolean),
 ];
-
 
 const corsOptions = {
   origin: function (origin, callback) {

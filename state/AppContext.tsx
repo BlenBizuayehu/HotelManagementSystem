@@ -14,13 +14,7 @@ import {
     View,
 } from '../types';
 
-const mode = (import.meta as any).env.MODE;
-const API_BASE_URL =
-  mode === "production"
-    ? "https://hotelmanagementsystem-1-1ozu.onrender.com/api"
-    : "http://127.0.0.1:5000/api";
-
-console.log("API_BASE_URL:", API_BASE_URL);
+import { API_BASE_URL } from '../config';
 
 interface IAppContext {
     theme: 'light' | 'dark';
@@ -201,6 +195,10 @@ export const AppProvider: React.FC<{children: React.ReactNode}> = ({ children })
         let isMounted = true;
 
         const fetchAllData = async () => {
+            // Free hosting puts the server to sleep when idle; tell the visitor why it is slow.
+            const wakeNotice = setTimeout(() => {
+                if (isMounted) addNotification('Waking up the demo server (free hosting). This can take up to a minute.', 'info');
+            }, 4000);
             const endpoints = [
                 'rooms', 'services', 'bookings', 'employees', 
                 'inventory', 'spa-gym', 'schedules', 'shifts', 'testimonials', 'posts'
@@ -217,6 +215,7 @@ export const AppProvider: React.FC<{children: React.ReactNode}> = ({ children })
                 )
             );
 
+            clearTimeout(wakeNotice);
             if (!isMounted) return;
             
             const dataMap: { [key: string]: any } = {};

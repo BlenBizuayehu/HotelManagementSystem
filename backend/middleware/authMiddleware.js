@@ -1,6 +1,8 @@
 const User = require('../models/User');
 const { verifyToken } = require('../utils/jwt');
 
+const DEMO_USERNAME = 'demo';
+
 const protect = async (req, res, next) => {
   let token;
 
@@ -38,6 +40,19 @@ const protect = async (req, res, next) => {
     }
 
     req.user = user;
+
+    // The public demo account can browse everything but cannot change data.
+    if (user.username === DEMO_USERNAME && process.env.DEMO_READ_ONLY !== 'false') {
+      const isRead = ['GET', 'HEAD', 'OPTIONS'].includes(req.method);
+      const isAllowedWrite = /\/(auth\/logout|gemini\/)/.test(req.originalUrl);
+      if (!isRead && !isAllowedWrite) {
+        return res.status(403).json({
+          success: false,
+          message: 'The demo account is read-only. Changes are disabled.',
+        });
+      }
+    }
+
     next();
   } catch (error) {
     return res.status(401).json({
