@@ -27,7 +27,7 @@ const clearAll = async () => {
   for (const model of collections) await model.deleteMany();
 };
 
-const buildBooking = (plan, guests, rooms) => {
+const buildBooking = (plan, guests, rooms, index) => {
   const [guestIdx, roomNumber, startOffset, nights, status, paymentStatus, numberOfGuests] = plan;
   const guest = guests[guestIdx];
   const room = rooms.find(r => r.roomNumber === roomNumber);
@@ -36,7 +36,12 @@ const buildBooking = (plan, guests, rooms) => {
   const totalRoomCost = room.basePricePerNight * nights;
   const taxAmount = Math.round(totalRoomCost * 0.1 * 100) / 100;
   const totalAmount = totalRoomCost + taxAmount;
+  const serial = String(index + 1).padStart(4, '0');
+  const invoiced = ['Confirmed', 'Checked In', 'Checked Out'].includes(status);
   return {
+    // Explicit references: the model derives these from the clock, which collides in a batch insert.
+    bookingReference: `BK-DEMO-${serial}`,
+    ...(invoiced ? { invoiceNumber: `INV-DEMO-${serial}` } : {}),
     guestName: `${guest.firstName} ${guest.lastName}`,
     guestEmail: guest.email,
     guestPhone: guest.phone,
@@ -76,7 +81,7 @@ const importData = async () => {
     await Testimonial.create(demo.testimonials);
     await SpaGymAppointment.create(demo.spaAppointments);
     const guests = await Guest.create(demo.guests);
-    await Booking.create(demo.bookingPlans.map(plan => buildBooking(plan, guests, rooms)));
+    await Booking.create(demo.bookingPlans.map((plan, i) => buildBooking(plan, guests, rooms, i)));
 
     // Reflect current stays on the room board.
     const occupied = demo.bookingPlans.filter(p => p[4] === 'Checked In').map(p => p[1]);
@@ -87,7 +92,7 @@ const importData = async () => {
     Object.keys(generated).forEach(name => {
       console.log(`Generated password for "${name}": ${generated[name]}  (shown once, save it now)`);
     });
-    console.log('Public read-only demo login: demo / demo1234');
+    console.log('Public read-only demo login: demo / Demo@1234');
     process.exit();
   } catch (error) {
     console.error(`Error seeding data: ${error}`);

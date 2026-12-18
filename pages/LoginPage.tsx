@@ -39,10 +39,10 @@ const LoginPage: React.FC<LoginPageProps> = ({ navigateTo }) => {
                         <h2 className="text-2xl font-bold text-center text-gray-700 dark:text-gray-200 mb-6">Admin Login</h2>
                         <div className="mb-6 rounded-lg border border-blue-200 bg-blue-50 p-4 text-sm text-blue-900 dark:border-blue-800 dark:bg-blue-900/30 dark:text-blue-100">
                             <p className="font-semibold">Try the live demo</p>
-                            <p className="mt-1">Username <code className="font-mono">demo</code> &middot; Password <code className="font-mono">demo1234</code>. The demo account is read-only.</p>
+                            <p className="mt-1">Username <code className="font-mono">demo</code> &middot; Password <code className="font-mono">Demo@1234</code>. The demo account is read-only.</p>
                             <button
                                 type="button"
-                                onClick={() => { setUsername('demo'); setPassword('demo1234'); }}
+                                onClick={() => { setUsername('demo'); setPassword('Demo@1234'); }}
                                 className="mt-2 font-semibold text-blue-700 underline hover:text-blue-900 dark:text-blue-300"
                             >
                                 Fill in demo login

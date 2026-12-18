@@ -3,7 +3,7 @@
 A full-stack hotel platform with a public booking website and a staff dashboard for running day-to-day operations.
 
 **Live demo:** https://hotel-management-system-one-psi.vercel.app
-Open the portal and sign in with `demo` / `demo1234`. The demo account is read-only.
+Open the portal and sign in with `demo` / `Demo@1234`. The demo account is read-only.
 The backend runs on free hosting and sleeps when idle, so the first load can take up to a minute.
 
 ## Features
