@@ -4,12 +4,15 @@ const { GoogleGenAI } = require("@google/genai");
 const API_KEY = process.env.API_KEY;
 
 if (!API_KEY) {
-  console.warn("Gemini API key not found in environment variables.");
+  console.warn("Gemini API key not found in environment variables. AI features are disabled.");
 }
 
-const ai = new GoogleGenAI({ apiKey: API_KEY });
+const ai = API_KEY ? new GoogleGenAI({ apiKey: API_KEY }) : null;
+
+const AI_DISABLED_MESSAGE = 'The AI assistant is not configured on this server.';
 
 exports.getWelcomeMessage = async (req, res) => {
+  if (!ai) return res.status(503).json({ message: AI_DISABLED_MESSAGE });
   try {
     const { hotelName, date, specialEvents } = req.body;
     const prompt = `Generate a warm and welcoming daily message for guests at "${hotelName}" for ${date}. 
@@ -30,6 +33,7 @@ exports.getWelcomeMessage = async (req, res) => {
 };
 
 exports.getAdminInsight = async (req, res) => {
+    if (!ai) return res.status(503).json({ message: AI_DISABLED_MESSAGE });
     try {
         const { prompt, contextData } = req.body;
         const fullPrompt = `

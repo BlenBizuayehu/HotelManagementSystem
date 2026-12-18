@@ -1,16 +1,21 @@
 
-const mode = (import.meta as any).env.MODE;
-const API_BASE_URL =
-  mode === "production"
-    ? "https://hotelmanagementsystem-1-1ozu.onrender.com/api"
-    : "http://127.0.0.1:5000/api";
+import { API_BASE_URL } from '../config';
+
 const API_URL = `${API_BASE_URL}/gemini`;
+
+// The AI endpoints require a logged-in user, so send the access token when there is one.
+const jsonHeaders = (): HeadersInit => {
+  const token = localStorage.getItem('token');
+  return token
+    ? { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` }
+    : { 'Content-Type': 'application/json' };
+};
 
 export const generateWelcomeMessage = async (hotelName: string, date: string, specialEvents: string[]): Promise<string> => {
   try {
     const response = await fetch(`${API_URL}/welcome`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: jsonHeaders(),
         body: JSON.stringify({ hotelName, date, specialEvents }),
     });
     if (!response.ok) throw new Error('Network response was not ok');
@@ -27,7 +32,7 @@ export const generateAdminInsight = async (prompt: string, contextData: object):
     try {
         const response = await fetch(`${API_URL}/insight`, {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
+            headers: jsonHeaders(),
             body: JSON.stringify({ prompt, contextData }),
         });
         if (!response.ok) {
@@ -38,6 +43,6 @@ export const generateAdminInsight = async (prompt: string, contextData: object):
         return data.text;
     } catch (error) {
         console.error("Error fetching admin insight from backend:", error);
-        return "I'm sorry, I encountered an error while analyzing the data. Please ensure the backend server is running and try again.";
+        return "The AI assistant is unavailable right now. It needs a Gemini API key configured on the server, and the server may still be waking up. Please try again in a moment.";
     }
 }
