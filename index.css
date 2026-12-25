@@ -1,0 +1,26 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  html { -webkit-font-smoothing: antialiased; text-rendering: optimizeLegibility; }
+  body { @apply bg-ivory-50 text-charcoal-800 font-sans; }
+  h1, h2, h3 { @apply font-display text-charcoal-900; }
+  ::selection { @apply bg-brass-100 text-charcoal-900; }
+  :focus-visible { @apply outline-none ring-2 ring-brass-400 ring-offset-2 ring-offset-ivory-50; }
+}
+
+@layer components {
+  .eyebrow { @apply text-[11px] font-semibold uppercase tracking-eyebrow text-brass-600; }
+  .field { @apply block w-full rounded-lg border border-ivory-300 bg-white px-3.5 py-2.5 text-sm text-charcoal-800 placeholder:text-charcoal-300 shadow-sm transition focus:border-brass-400 focus:outline-none focus:ring-2 focus:ring-brass-100 disabled:bg-ivory-100 disabled:text-charcoal-400; }
+  .label { @apply mb-1.5 block text-xs font-medium uppercase tracking-wide text-charcoal-500; }
+  .table-head { @apply px-4 py-3 text-left text-[11px] font-semibold uppercase tracking-wider text-charcoal-400; }
+  .table-cell { @apply px-4 py-3.5 align-middle text-sm text-charcoal-700; }
+}
+
+@media print {
+  body * { visibility: hidden; }
+  .print-area, .print-area * { visibility: visible; }
+  .print-area { position: absolute; inset: 0; padding: 32px; background: white; }
+  .no-print { display: none !important; }
+}
