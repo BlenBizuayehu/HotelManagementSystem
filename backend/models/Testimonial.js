@@ -9,4 +9,6 @@ const TestimonialSchema = new mongoose.Schema({
     avatarUrl: { type: String, required: false },
 });
 
+TestimonialSchema.plugin(require('../utils/demoSandbox').demoSandboxPlugin);
+
 module.exports = mongoose.model('Testimonial', TestimonialSchema);

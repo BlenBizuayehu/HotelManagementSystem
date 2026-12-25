@@ -47,4 +47,6 @@ TableReservationSchema.index({ reservationDate: 1, reservationTime: 1 });
 TableReservationSchema.index({ guestEmail: 1 });
 TableReservationSchema.index({ status: 1 });
 
+TableReservationSchema.plugin(require('../utils/demoSandbox').demoSandboxPlugin);
+
 module.exports = mongoose.model('TableReservation', TableReservationSchema);

@@ -25,7 +25,7 @@ exports.getServiceBookings = async (req, res) => {
 
         res.json(bookings);
     } catch (err) {
-        res.status(500).json({ message: err.message });
+        res.status(err.status || 500).json({ message: err.message });
     }
 };
 
@@ -40,13 +40,24 @@ exports.getServiceBooking = async (req, res) => {
         }
         res.json(booking);
     } catch (err) {
-        res.status(500).json({ message: err.message });
+        res.status(err.status || 500).json({ message: err.message });
     }
 };
 
 exports.createServiceBooking = async (req, res) => {
     try {
-        const { service, guestName, guestEmail, guestPhone, bookingDate, bookingTime, assignedStaff, notes } = req.body;
+        const { service, guestPhone, bookingDate, bookingTime, notes } = req.body;
+        // Staff may pick a therapist; website visitors may not.
+        const assignedStaff = req.user ? req.body.assignedStaff : undefined;
+        const guestName = String(req.body.guestName || '').trim();
+        const guestEmail = String(req.body.guestEmail || '').trim().toLowerCase();
+        if (guestName.length < 2 || guestName.length > 100) return res.status(400).json({ message: 'Please enter the guest name.' });
+        if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(guestEmail)) return res.status(400).json({ message: 'Please enter a valid email address.' });
+        if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(String(bookingTime || ''))) return res.status(400).json({ message: 'Please choose a time.' });
+        const day = new Date(bookingDate);
+        const todayStart = new Date(); todayStart.setUTCHours(0, 0, 0, 0);
+        if (Number.isNaN(day.getTime()) || day < todayStart) return res.status(400).json({ message: 'Please choose a date from today onwards.' });
+        if (day.getTime() > todayStart.getTime() + 180 * 24 * 60 * 60 * 1000) return res.status(400).json({ message: 'Services can be booked up to six months ahead.' });
 
         // Get service details
         const serviceDoc = await Service.findById(service);
@@ -81,7 +92,7 @@ exports.createServiceBooking = async (req, res) => {
             duration: serviceDoc.duration,
             assignedStaff: assignedStaff || (serviceDoc.assignedStaff && serviceDoc.assignedStaff[0]) || null,
             totalPrice: serviceDoc.price,
-            notes
+            notes: notes ? String(notes).slice(0, 300) : undefined
         });
 
         const savedBooking = await newBooking.save();
@@ -91,15 +102,18 @@ exports.createServiceBooking = async (req, res) => {
 
         res.status(201).json(populatedBooking);
     } catch (err) {
-        res.status(400).json({ message: err.message });
+        res.status(err.status || 400).json({ message: err.message });
     }
 };
 
 exports.updateServiceBooking = async (req, res) => {
     try {
+        const allowed = ['bookingDate', 'bookingTime', 'assignedStaff', 'notes', 'guestPhone', 'paymentStatus'];
+        const changes = { updatedAt: new Date() };
+        for (const field of allowed) if (req.body[field] !== undefined) changes[field] = req.body[field];
         const updatedBooking = await ServiceBooking.findByIdAndUpdate(
             req.params.id,
-            req.body,
+            changes,
             { new: true, runValidators: true }
         ).populate('service', 'name category price duration')
          .populate('assignedStaff', 'name');
@@ -110,7 +124,7 @@ exports.updateServiceBooking = async (req, res) => {
 
         res.json(updatedBooking);
     } catch (err) {
-        res.status(400).json({ message: err.message });
+        res.status(err.status || 400).json({ message: err.message });
     }
 };
 
@@ -130,7 +144,7 @@ exports.updateServiceBookingStatus = async (req, res) => {
 
         res.json(booking);
     } catch (err) {
-        res.status(400).json({ message: err.message });
+        res.status(err.status || 400).json({ message: err.message });
     }
 };
 
@@ -142,7 +156,7 @@ exports.deleteServiceBooking = async (req, res) => {
         }
         res.json({ message: 'Booking deleted successfully' });
     } catch (err) {
-        res.status(500).json({ message: err.message });
+        res.status(err.status || 500).json({ message: err.message });
     }
 };
 
@@ -190,6 +204,6 @@ exports.getAvailableTimeSlots = async (req, res) => {
 
         res.json({ availableSlots, serviceDuration: service.duration });
     } catch (err) {
-        res.status(500).json({ message: err.message });
+        res.status(err.status || 500).json({ message: err.message });
     }
 };

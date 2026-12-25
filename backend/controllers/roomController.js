@@ -1,31 +1,118 @@
-
 const Room = require('../models/Room');
 const Booking = require('../models/Booking');
+const HousekeepingTask = require('../models/HousekeepingTask');
 const AuditLog = require('../models/AuditLog');
+const { parseStay, findAvailableRooms, priceStay, startOfUtcDay, DAY_MS } = require('../services/availability');
 
-const logAudit = async (userId, username, role, action, entityType, entityId, changes = {}, status = 'Success') => {
+const logAudit = async (req, action, entityId, changes = {}) => {
     try {
-        await AuditLog.create({ userId, username, role, action, entityType, entityId, changes, status, timestamp: new Date() });
+        await AuditLog.create({
+            userId: req.user?._id, username: req.user?.username, role: req.user?.role,
+            action, entityType: 'Room', entityId, changes, status: 'Success', timestamp: new Date(),
+        });
     } catch (err) {
-        console.error('Audit log error:', err);
+        console.error('Audit log error:', err.message);
     }
+};
+
+// What anonymous website visitors may see about a room. No guests, bookings or
+// housekeeping details.
+const PUBLIC_FIELDS = '_id name roomNumber roomType description basePricePerNight capacity capacityType imageUrls amenities floor view bedType averageRating isMaintenanceBlocked status';
+const toPublic = (room, extra = {}) => ({
+    _id: room._id,
+    name: room.name,
+    roomNumber: room.roomNumber,
+    roomType: room.roomType,
+    description: room.description,
+    basePricePerNight: room.basePricePerNight,
+    capacity: room.capacity,
+    capacityType: room.capacityType,
+    imageUrls: room.imageUrls,
+    amenities: room.amenities,
+    floor: room.floor,
+    view: room.view,
+    bedType: room.bedType,
+    averageRating: room.averageRating,
+    isBookable: !room.isMaintenanceBlocked && !['Out of Order', 'Under Maintenance'].includes(room.status),
+    ...extra,
+});
+
+// Fields staff can set when creating or editing a room.
+const EDITABLE = ['name', 'roomNumber', 'roomType', 'description', 'basePricePerNight', 'capacity', 'capacityType', 'imageUrls', 'amenities', 'floor', 'view', 'bedType', 'smokingAllowed', 'petFriendly', 'weekendMultiplier', 'status', 'housekeepingStatus', 'isMaintenanceBlocked'];
+const pickEditable = (body = {}) => {
+    const data = {};
+    for (const field of EDITABLE) if (body[field] !== undefined) data[field] = body[field];
+    if (data.basePricePerNight === undefined && body.pricePerNight !== undefined) data.basePricePerNight = body.pricePerNight;
+    if (typeof data.amenities === 'string') data.amenities = data.amenities.split(',').map(s => s.trim()).filter(Boolean);
+    if (typeof data.imageUrls === 'string') data.imageUrls = data.imageUrls.split(/[\n,]/).map(s => s.trim()).filter(Boolean);
+    if (Array.isArray(data.imageUrls)) data.imageUrls = data.imageUrls.filter(url => /^https:\/\//.test(url)).slice(0, 8);
+    return data;
+};
+
+// Today's occupancy for each room, derived from the bookings the viewer can see. In the
+// demo this makes the room board follow the visitor's own check-ins and check-outs.
+const occupancyByRoom = async () => {
+    const today = startOfUtcDay(new Date());
+    const tomorrow = new Date(today + DAY_MS);
+    const bookings = await Booking.find({
+        itemType: 'Room',
+        status: { $in: ['Checked In', 'Confirmed', 'Pending'] },
+        checkIn: { $lt: tomorrow },
+        checkOut: { $gte: new Date(today) },
+    }).select('roomId status guestName checkIn checkOut bookingReference');
+
+    const map = {};
+    for (const b of bookings) {
+        if (!b.roomId) continue;
+        const key = String(b.roomId);
+        const departing = startOfUtcDay(b.checkOut) <= today;
+        if (b.status === 'Checked In') {
+            map[key] = { state: departing ? 'Departing' : 'Occupied', guestName: b.guestName, bookingId: b._id, bookingReference: b.bookingReference, checkOut: b.checkOut };
+        } else if (!map[key] && startOfUtcDay(b.checkIn) === today) {
+            map[key] = { state: 'Arriving', guestName: b.guestName, bookingId: b._id, bookingReference: b.bookingReference, checkOut: b.checkOut };
+        }
+    }
+    return map;
+};
+
+// Housekeeping state from a demo visitor's own tasks (sample rooms themselves are protected).
+const TASK_TO_HOUSEKEEPING = { 'Pending': 'Needs Cleaning', 'In Progress': 'In Progress', 'Completed': 'Clean', 'Inspected': 'Inspected', 'Failed': 'Needs Cleaning' };
+const sandboxHousekeepingByRoom = async (sandboxId) => {
+    if (!sandboxId) return {};
+    const tasks = await HousekeepingTask.find({ demoSessionId: sandboxId }).select('roomId status').sort({ _id: 1 });
+    const map = {};
+    for (const task of tasks) map[String(task.roomId)] = TASK_TO_HOUSEKEEPING[task.status];
+    return map;
 };
 
 exports.getRooms = async (req, res) => {
     try {
         const { status, roomType, housekeepingStatus, floor } = req.query;
         const query = {};
-        
-        if (status) query.status = status;
         if (roomType) query.roomType = roomType;
+
+        if (!req.user) {
+            const rooms = await Room.find(query).select(PUBLIC_FIELDS).sort({ basePricePerNight: 1 });
+            return res.json(rooms.map(room => toPublic(room)));
+        }
+
+        if (status) query.status = status;
         if (housekeepingStatus) query.housekeepingStatus = housekeepingStatus;
-        if (floor) query.floor = parseInt(floor);
-        
-        const rooms = await Room.find(query)
-            .populate('assignedHousekeeper', 'name')
-            .populate('currentBooking', 'guestName checkIn checkOut status')
-            .sort({ roomNumber: 1 });
-        res.json(rooms);
+        if (floor) query.floor = parseInt(floor, 10);
+
+        const [rooms, occupancy, sandboxHousekeeping] = await Promise.all([
+            Room.find(query).populate('assignedHousekeeper', 'name').sort({ roomNumber: 1 }),
+            occupancyByRoom(),
+            sandboxHousekeepingByRoom(req.sandboxId),
+        ]);
+        res.json(rooms.map(room => {
+            const data = room.toJSON();
+            if (sandboxHousekeeping[String(room._id)]) data.housekeepingStatus = sandboxHousekeeping[String(room._id)];
+            const occ = occupancy[String(room._id)];
+            data.occupancy = occ || { state: room.isMaintenanceBlocked ? 'Blocked' : 'Vacant' };
+            data.isBookable = !room.isMaintenanceBlocked && !['Out of Order', 'Under Maintenance'].includes(room.status);
+            return data;
+        }));
     } catch (err) {
         res.status(500).json({ message: err.message });
     }
@@ -33,10 +120,14 @@ exports.getRooms = async (req, res) => {
 
 exports.getRoom = async (req, res) => {
     try {
+        if (!req.user) {
+            const room = await Room.findById(req.params.id).select(PUBLIC_FIELDS);
+            if (!room) return res.status(404).json({ message: 'Room not found' });
+            return res.json(toPublic(room));
+        }
         const room = await Room.findById(req.params.id)
             .populate('assignedHousekeeper', 'name department')
-            .populate('currentBooking')
-            .populate('maintenanceRequests.reportedBy', 'username');
+            .populate('currentBooking', 'guestName checkIn checkOut status bookingReference');
         if (!room) return res.status(404).json({ message: 'Room not found' });
         res.json(room);
     } catch (err) {
@@ -44,53 +135,26 @@ exports.getRoom = async (req, res) => {
     }
 };
 
+// GET /rooms/available?checkInDate=YYYY-MM-DD&checkOutDate=YYYY-MM-DD&guests=2
 exports.getAvailableRooms = async (req, res) => {
-    const { checkInDate, checkOutDate, roomType, capacity } = req.query;
-
+    const { checkInDate, checkOutDate, roomType } = req.query;
+    const guests = req.query.guests || req.query.capacity;
     if (!checkInDate || !checkOutDate) {
         return res.status(400).json({ message: 'Check-in and check-out dates are required.' });
     }
+    const stay = parseStay(checkInDate, checkOutDate);
+    if (stay.error) return res.status(400).json({ message: stay.error });
 
     try {
-        const checkIn = new Date(checkInDate);
-        const checkOut = new Date(checkOutDate);
-        
-        // Find bookings that conflict with the requested date range
-        const conflictingBookings = await Booking.find({
-            itemType: 'Room',
-            status: { $in: ['Confirmed', 'Checked In', 'Pending'] },
-            $or: [
-                { checkIn: { $gte: checkIn, $lt: checkOut } },
-                { checkOut: { $gt: checkIn, $lte: checkOut } },
-                { checkIn: { $lte: checkIn }, checkOut: { $gte: checkOut } }
-            ]
-        });
-
-        const bookedRoomIds = conflictingBookings.map(booking => booking.roomId).filter(Boolean);
-        
-        // Build query for available rooms
-        const query = {
-            _id: { $nin: bookedRoomIds },
-            status: { $in: ['Available', 'Reserved'] },
-            housekeepingStatus: 'Clean',
-            isMaintenanceBlocked: false
-        };
-        
-        if (roomType) query.roomType = roomType;
-        if (capacity) query.capacity = { $gte: parseInt(capacity) };
-        
-        const availableRooms = await Room.find(query);
-        
-        // Calculate prices for each room
-        const roomsWithPrices = availableRooms.map(room => {
-            const price = room.getCurrentPrice(checkInDate);
-            return {
-                ...room.toObject(),
-                currentPricePerNight: price
-            };
-        });
-        
-        res.json(roomsWithPrices);
+        const rooms = await findAvailableRooms(stay.checkIn, stay.checkOut, { capacity: guests, roomType });
+        res.json(rooms.map(room => {
+            const stayTotal = priceStay(room, stay.checkIn, stay.nights);
+            return toPublic(room, {
+                nights: stay.nights,
+                stayTotal,
+                currentPricePerNight: Math.round((stayTotal / stay.nights) * 100) / 100,
+            });
+        }));
     } catch (err) {
         res.status(500).json({ message: err.message });
     }
@@ -98,13 +162,11 @@ exports.getAvailableRooms = async (req, res) => {
 
 exports.createRoom = async (req, res) => {
     try {
-        const newRoom = new Room(req.body);
-        const savedRoom = await newRoom.save();
-        
-        await logAudit(req.user?._id, req.user?.username, req.user?.role, 'CREATE_ROOM', 'Room', savedRoom._id, {}, 'Success');
+        const savedRoom = await new Room(pickEditable(req.body)).save();
+        await logAudit(req, 'CREATE_ROOM', savedRoom._id);
         res.status(201).json(savedRoom);
     } catch (err) {
-        res.status(400).json({ message: err.message });
+        res.status(err.status || 400).json({ message: err.message });
     }
 };
 
@@ -112,19 +174,13 @@ exports.updateRoom = async (req, res) => {
     try {
         const room = await Room.findById(req.params.id);
         if (!room) return res.status(404).json({ message: 'Room not found' });
-        
-        const oldData = { ...room.toObject() };
-        Object.assign(room, req.body);
+        const changes = pickEditable(req.body);
+        room.set(changes);
         const updatedRoom = await room.save();
-        
-        await logAudit(req.user?._id, req.user?.username, req.user?.role, 'UPDATE_ROOM', 'Room', updatedRoom._id, {
-            before: oldData,
-            after: updatedRoom.toObject()
-        }, 'Success');
-        
+        await logAudit(req, 'UPDATE_ROOM', updatedRoom._id, { fields: Object.keys(changes) });
         res.json(updatedRoom);
     } catch (err) {
-        res.status(400).json({ message: err.message });
+        res.status(err.status || 400).json({ message: err.message });
     }
 };
 
@@ -133,19 +189,16 @@ exports.updateRoomStatus = async (req, res) => {
         const { status } = req.body;
         const room = await Room.findById(req.params.id);
         if (!room) return res.status(404).json({ message: 'Room not found' });
-        
         const oldStatus = room.status;
         room.status = status;
+        if (status === 'Available' && room.isMaintenanceBlocked && !room.maintenanceRequests.some(r => ['Open', 'In Progress'].includes(r.status))) {
+            room.isMaintenanceBlocked = false;
+        }
         await room.save();
-        
-        await logAudit(req.user?._id, req.user?.username, req.user?.role, 'UPDATE_ROOM_STATUS', 'Room', room._id, {
-            before: { status: oldStatus },
-            after: { status: room.status }
-        }, 'Success');
-        
+        await logAudit(req, 'UPDATE_ROOM_STATUS', room._id, { before: { status: oldStatus }, after: { status } });
         res.json(room);
     } catch (err) {
-        res.status(400).json({ message: err.message });
+        res.status(err.status || 400).json({ message: err.message });
     }
 };
 
@@ -154,79 +207,69 @@ exports.updateHousekeepingStatus = async (req, res) => {
         const { housekeepingStatus, assignedHousekeeper } = req.body;
         const room = await Room.findById(req.params.id);
         if (!room) return res.status(404).json({ message: 'Room not found' });
-        
         room.housekeepingStatus = housekeepingStatus;
         if (housekeepingStatus === 'Clean' || housekeepingStatus === 'Inspected') {
             room.lastCleaned = new Date();
+            if (room.status === 'Cleaning') room.status = 'Available';
         }
-        if (assignedHousekeeper) {
-            room.assignedHousekeeper = assignedHousekeeper;
-        }
+        if (assignedHousekeeper) room.assignedHousekeeper = assignedHousekeeper;
         await room.save();
-        
         res.json(room);
     } catch (err) {
-        res.status(400).json({ message: err.message });
+        res.status(err.status || 400).json({ message: err.message });
     }
 };
 
 exports.addMaintenanceRequest = async (req, res) => {
     try {
         const { issue, priority, notes } = req.body;
+        if (!issue || !String(issue).trim()) return res.status(400).json({ message: 'Describe the issue.' });
         const room = await Room.findById(req.params.id);
         if (!room) return res.status(404).json({ message: 'Room not found' });
-        
+
         room.maintenanceRequests.push({
-            issue,
-            priority: priority || 'Medium',
+            issue: String(issue).slice(0, 300),
+            priority: ['Low', 'Medium', 'High', 'Urgent'].includes(priority) ? priority : 'Medium',
             reportedBy: req.user._id,
             reportedAt: new Date(),
-            notes,
+            notes: notes ? String(notes).slice(0, 500) : undefined,
             status: 'Open'
         });
-        
-        // Block room from booking if priority is High or Urgent
+        // High and urgent issues take the room out of sale until resolved.
         if (priority === 'High' || priority === 'Urgent') {
             room.isMaintenanceBlocked = true;
             room.status = 'Under Maintenance';
         }
-        
         await room.save();
-        res.json(room);
+        res.status(201).json(room);
     } catch (err) {
-        res.status(400).json({ message: err.message });
+        res.status(err.status || 400).json({ message: err.message });
     }
 };
 
 exports.updateMaintenanceRequest = async (req, res) => {
     try {
-        const { requestId, status, notes } = req.body;
+        const { status, notes } = req.body;
         const room = await Room.findById(req.params.id);
         if (!room) return res.status(404).json({ message: 'Room not found' });
-        
-        const request = room.maintenanceRequests.id(requestId);
+
+        const request = room.maintenanceRequests.id(req.params.requestId);
         if (!request) return res.status(404).json({ message: 'Maintenance request not found' });
-        
+
         request.status = status;
-        if (notes) request.notes = (request.notes || '') + '\n' + notes;
-        if (status === 'Resolved' || status === 'Closed') {
-            request.resolvedAt = new Date();
-        }
-        
-        // Check if all maintenance requests are resolved
-        const allResolved = room.maintenanceRequests.every(req => 
-            req.status === 'Resolved' || req.status === 'Closed'
-        );
-        
-        if (allResolved && room.status === 'Under Maintenance') {
+        if (notes) request.notes = request.notes ? `${request.notes}\n${notes}` : notes;
+        if (status === 'Resolved' || status === 'Closed') request.resolvedAt = new Date();
+
+        const allResolved = room.maintenanceRequests.every(r => r.status === 'Resolved' || r.status === 'Closed');
+        if (allResolved && (room.status === 'Under Maintenance' || room.isMaintenanceBlocked)) {
             room.isMaintenanceBlocked = false;
             room.status = 'Available';
+            room.housekeepingStatus = 'Needs Cleaning';
         }
-        
         await room.save();
         res.json(room);
     } catch (err) {
-        res.status(400).json({ message: err.message });
+        res.status(err.status || 400).json({ message: err.message });
     }
 };
 
@@ -234,22 +277,17 @@ exports.deleteRoom = async (req, res) => {
     try {
         const room = await Room.findById(req.params.id);
         if (!room) return res.status(404).json({ message: 'Room not found' });
-        
-        // Check if room has active bookings
         const activeBookings = await Booking.countDocuments({
             roomId: room._id,
             status: { $in: ['Confirmed', 'Checked In', 'Pending'] }
         });
-        
         if (activeBookings > 0) {
-            return res.status(400).json({ message: 'Cannot delete room with active bookings' });
+            return res.status(400).json({ message: 'This room has upcoming or current bookings. Move or cancel them first.' });
         }
-        
-        await Room.findByIdAndDelete(req.params.id);
-        
-        await logAudit(req.user?._id, req.user?.username, req.user?.role, 'DELETE_ROOM', 'Room', room._id, {}, 'Success');
+        await room.deleteOne();
+        await logAudit(req, 'DELETE_ROOM', room._id);
         res.json({ message: 'Room deleted' });
     } catch (err) {
-        res.status(500).json({ message: err.message });
+        res.status(err.status || 500).json({ message: err.message });
     }
 };

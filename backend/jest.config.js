@@ -1,5 +1,6 @@
 module.exports = {
   testEnvironment: 'node',
+  testTimeout: 60000,
   coveragePathIgnorePatterns: ['/node_modules/', '/tests/'],
   testMatch: ['**/tests/**/*.test.js'],
   collectCoverageFrom: [

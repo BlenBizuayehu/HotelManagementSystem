@@ -48,4 +48,6 @@ AuditLogSchema.index({ username: 1, timestamp: -1 });
 // TTL index to auto-delete logs older than 1 year (optional)
 // AuditLogSchema.index({ timestamp: 1 }, { expireAfterSeconds: 31536000 });
 
+AuditLogSchema.plugin(require('../utils/demoSandbox').demoSandboxPlugin);
+
 module.exports = mongoose.model('AuditLog', AuditLogSchema);

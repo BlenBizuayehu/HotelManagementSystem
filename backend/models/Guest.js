@@ -5,7 +5,7 @@ const GuestSchema = new mongoose.Schema({
     // Basic information
     firstName: { type: String, required: true },
     lastName: { type: String, required: true },
-    email: { type: String, required: true, unique: true, lowercase: true },
+    email: { type: String, required: true, lowercase: true, trim: true },
     phone: { type: String, required: true },
     dateOfBirth: { type: Date },
     nationality: { type: String },
@@ -38,7 +38,7 @@ const GuestSchema = new mongoose.Schema({
         enum: ['Bronze', 'Silver', 'Gold', 'Platinum', 'Diamond'],
         default: 'Bronze'
     },
-    membershipNumber: { type: String, unique: true },
+    membershipNumber: { type: String, unique: true, sparse: true },
     membershipStartDate: { type: Date },
     pointsEarned: { type: Number, default: 0 },
     pointsRedeemed: { type: Number, default: 0 },
@@ -127,11 +127,14 @@ GuestSchema.methods.redeemPoints = function(points) {
 };
 
 // Indexes
-GuestSchema.index({ email: 1 });
 GuestSchema.index({ phone: 1 });
-GuestSchema.index({ membershipNumber: 1 });
 GuestSchema.index({ loyaltyTier: 1 });
 GuestSchema.index({ status: 1 });
 GuestSchema.index({ lastName: 1, firstName: 1 });
+
+// Unique per sandbox: two demo visitors may use the same email without clashing.
+GuestSchema.index({ email: 1, demoSessionId: 1 }, { unique: true });
+
+GuestSchema.plugin(require('../utils/demoSandbox').demoSandboxPlugin);
 
 module.exports = mongoose.model('Guest', GuestSchema);

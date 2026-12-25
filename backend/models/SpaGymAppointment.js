@@ -12,4 +12,6 @@ const SpaGymAppointmentSchema = new mongoose.Schema({
     },
 });
 
+SpaGymAppointmentSchema.plugin(require('../utils/demoSandbox').demoSandboxPlugin);
+
 module.exports = mongoose.model('SpaGymAppointment', SpaGymAppointmentSchema);

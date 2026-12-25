@@ -61,4 +61,6 @@ EmployeeSchema.query.active = function() {
     return this.where({ deletedAt: null });
 };
 
+EmployeeSchema.plugin(require('../utils/demoSandbox').demoSandboxPlugin);
+
 module.exports = mongoose.model('Employee', EmployeeSchema);

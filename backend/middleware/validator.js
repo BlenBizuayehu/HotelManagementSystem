@@ -38,13 +38,16 @@ const validateBooking = [
     .trim()
     .isEmail()
     .withMessage('Valid email is required')
-    .normalizeEmail(),
+    .isLength({ max: 120 })
+    .toLowerCase(),
   body('guestPhone')
     .trim()
     .notEmpty()
     .withMessage('Phone number is required')
     .matches(/^[\d\s\-\+\(\)]+$/)
-    .withMessage('Invalid phone number format'),
+    .withMessage('Invalid phone number format')
+    .isLength({ min: 6, max: 25 })
+    .withMessage('Phone number must be 6 to 25 characters'),
   handleValidationErrors,
 ];
 

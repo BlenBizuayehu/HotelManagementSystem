@@ -49,4 +49,6 @@ ParkingSpotSchema.index({ spotNumber: 1 });
 ParkingSpotSchema.index({ location: 1, status: 1 });
 ParkingSpotSchema.index({ status: 1, spotType: 1 });
 
+ParkingSpotSchema.plugin(require('../utils/demoSandbox').demoSandboxPlugin);
+
 module.exports = mongoose.model('ParkingSpot', ParkingSpotSchema);

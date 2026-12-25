@@ -1,41 +1,31 @@
 const rateLimit = require('express-rate-limit');
 
-// Strict limiter for authentication endpoints
-const authLimiter = rateLimit({
-  windowMs: 15 * 60 * 1000, // 15 minutes
-  max: 5, // 5 requests per window
-  message: {
-    success: false,
-    message: 'Too many login attempts, please try again after 15 minutes',
-  },
+// Limits are per client IP. server.js sets "trust proxy" so that behind Render's proxy each
+// visitor is counted separately instead of everyone sharing the proxy's address.
+const limiter = (windowMinutes, max, message, extra = {}) => rateLimit({
+  windowMs: windowMinutes * 60 * 1000,
+  max,
+  message: { success: false, message },
   standardHeaders: true,
   legacyHeaders: false,
+  ...extra,
 });
 
-// General API limiter
-const apiLimiter = rateLimit({
-  windowMs: 15 * 60 * 1000, // 15 minutes
-  max: 100, // 100 requests per window
-  message: {
-    success: false,
-    message: 'Too many requests from this IP, please try again later',
-  },
-  standardHeaders: true,
-  legacyHeaders: false,
-});
+// Sign-in attempts. Successful sign-ins are not counted.
+const authLimiter = limiter(15, 10, 'Too many sign-in attempts. Please try again in 15 minutes.', { skipSuccessfulRequests: true });
 
-// Strict limiter for sensitive operations
-const sensitiveLimiter = rateLimit({
-  windowMs: 60 * 60 * 1000, // 1 hour
-  max: 10, // 10 requests per hour
-  message: {
-    success: false,
-    message: 'Too many requests, please try again later',
-  },
-});
+// General API traffic. A dashboard load makes about a dozen requests.
+const apiLimiter = limiter(15, 600, 'Too many requests from this address. Please slow down and try again shortly.');
+
+// Public forms (bookings, testimonials, newsletter).
+const publicWriteLimiter = limiter(15, 20, 'Too many submissions. Please try again in a few minutes.');
+
+// AI assistant calls cost money; keep them modest.
+const aiLimiter = limiter(10, 15, 'The AI assistant is busy. Please wait a few minutes before asking again.');
 
 module.exports = {
   authLimiter,
   apiLimiter,
-  sensitiveLimiter,
+  publicWriteLimiter,
+  aiLimiter,
 };

@@ -1,12 +1,14 @@
 const express = require('express');
+const mongoose = require('mongoose');
 const router = express.Router();
 
-const { protect, authorize } = require('../middleware/authMiddleware');
-const { authLimiter } = require('../middleware/rateLimiter');
+const { protect, optionalAuth, authorize } = require('../middleware/authMiddleware');
+const { publicSandbox, isDemoMode } = require('../middleware/publicSandbox');
+const { authLimiter, publicWriteLimiter, aiLimiter } = require('../middleware/rateLimiter');
 const { validateLogin, validateBooking } = require('../middleware/validator');
 
 const { getRooms, getRoom, createRoom, updateRoom, deleteRoom, getAvailableRooms, updateRoomStatus, updateHousekeepingStatus, addMaintenanceRequest, updateMaintenanceRequest } = require('../controllers/roomController');
-const { getBookings, getBooking, createBooking, updateBookingStatus, deleteBooking, assignRoom, addServiceCharge, generateInvoice } = require('../controllers/bookingController');
+const { getBookings, getBooking, createBooking, updateBookingStatus, deleteBooking, assignRoom, addServiceCharge, generateInvoice, recordPayment } = require('../controllers/bookingController');
 const { getTasks, getTask, createTask, assignTask, updateTaskStatus, inspectTask, deleteTask } = require('../controllers/housekeepingController');
 const { getGuests, getGuest, createGuest, updateGuest, getGuestBookings, addLoyaltyPoints, redeemPoints } = require('../controllers/guestController');
 const { getOccupancyReport, getRevenueReport, getStaffPerformanceReport, getInventoryReport, getServiceUsageReport, getDashboardStats } = require('../controllers/reportController');
@@ -14,113 +16,136 @@ const { getEmployees, getEmployee, createEmployee, updateEmployee, deleteEmploye
 const { getInventory, getInventoryItem, createInventoryItem, updateInventoryItem, deleteInventoryItem, exportToCSV, getLowStockAlerts } = require('../controllers/inventoryController');
 const { getSchedules, createSchedule, deleteSchedule } = require('../controllers/scheduleController');
 const { getAppointments, createAppointment, updateAppointment } = require('../controllers/spaGymController');
-const { getWelcomeMessage, getAdminInsight } = require('../controllers/geminiController');
+const { getStatus: getAiStatus, getWelcomeMessage, getAdminInsight } = require('../controllers/geminiController');
 const { getServices, getService, createService, updateService, deleteService, addReview, assignStaff } = require('../controllers/serviceController');
 const { getServiceBookings, getServiceBooking, createServiceBooking, updateServiceBooking, updateServiceBookingStatus, deleteServiceBooking, getAvailableTimeSlots } = require('../controllers/serviceBookingController');
 const { getShifts, getShift, createShift, updateShift, deleteShift } = require('../controllers/shiftController');
-const { login, refreshToken, logout } = require('../controllers/authController');
-const { getTestimonials, createTestimonial } = require('../controllers/testimonialController');
+const { login, demoLogin, me, refreshToken, logout } = require('../controllers/authController');
+const { getTestimonials, createTestimonial, deleteTestimonial } = require('../controllers/testimonialController');
 const { getPosts, createPost, updatePost, deletePost } = require('../controllers/postController');
 const { subscribe } = require('../controllers/subscriberController');
 const { createPaymentIntent, confirmPayment, processRefund, calculateBookingTotal, handleWebhook } = require('../controllers/paymentController');
 
-// Public routes (no authentication required)
-router.route('/rooms').get(getRooms);
-router.route('/rooms/available').get(getAvailableRooms);
-router.route('/services').get(getServices);
-router.route('/posts').get(getPosts);
-router.route('/testimonials').get(getTestimonials).post(createTestimonial);
-router.route('/subscribe').post(subscribe);
+const MANAGEMENT = ['Admin', 'Manager'];
 
-// Auth routes (with rate limiting and validation)
-router.route('/auth/login').post(authLimiter, validateLogin, login);
-router.route('/auth/refresh').post(refreshToken);
-router.route('/auth/logout').post(protect, logout);
+// Anonymous visitors of a demo deployment work in their own sandbox (no effect elsewhere).
+router.use(publicSandbox);
 
-// Protected routes (authentication required)
-router.route('/rooms').post(protect, createRoom);
-router.route('/rooms/:id').get(protect, getRoom).put(protect, updateRoom).delete(protect, deleteRoom);
-router.route('/rooms/:id/status').patch(protect, updateRoomStatus);
-router.route('/rooms/:id/housekeeping').patch(protect, updateHousekeepingStatus);
-router.route('/rooms/:id/maintenance').post(protect, addMaintenanceRequest);
-router.route('/rooms/:id/maintenance/:requestId').patch(protect, updateMaintenanceRequest);
+// Health check (no secrets): is the API up and connected to the database?
+router.get('/health', (req, res) => {
+    const states = ['disconnected', 'connected', 'connecting', 'disconnecting'];
+    const database = states[mongoose.connection.readyState] || 'unknown';
+    res.status(database === 'connected' ? 200 : 503).json({ status: database === 'connected' ? 'ok' : 'degraded', database, demoMode: isDemoMode() });
+});
 
-router.route('/bookings').get(protect, getBookings).post(validateBooking, createBooking);
-router.route('/bookings/:id').get(protect, getBooking).delete(protect, deleteBooking);
-router.route('/bookings/:id/status').patch(protect, updateBookingStatus);
-router.route('/bookings/:id/assign-room').patch(protect, assignRoom);
-router.route('/bookings/:id/service-charge').post(protect, addServiceCharge);
-router.route('/bookings/:id/invoice').get(protect, generateInvoice);
+// ---------- Public website ----------
+router.get('/rooms', optionalAuth, getRooms);
+router.get('/rooms/available', getAvailableRooms);
+router.get('/services', getServices);
+router.get('/posts', getPosts);
+router.route('/testimonials').get(getTestimonials).post(publicWriteLimiter, createTestimonial);
+router.post('/subscribe', publicWriteLimiter, subscribe);
+router.post('/bookings', publicWriteLimiter, optionalAuth, validateBooking, createBooking);
+router.post('/service-bookings', publicWriteLimiter, optionalAuth, createServiceBooking);
+router.post('/payments/calculate', calculateBookingTotal);
 
-// Housekeeping routes
+// ---------- Auth ----------
+router.post('/auth/login', authLimiter, validateLogin, login);
+router.post('/auth/demo', authLimiter, demoLogin);
+router.post('/auth/refresh', authLimiter, refreshToken);
+router.post('/auth/logout', protect, logout);
+router.get('/auth/me', protect, me);
+
+// ---------- Rooms ----------
+router.post('/rooms', protect, authorize(...MANAGEMENT), createRoom);
+router.route('/rooms/:id')
+    .get(optionalAuth, getRoom)
+    .put(protect, authorize(...MANAGEMENT), updateRoom)
+    .delete(protect, authorize(...MANAGEMENT), deleteRoom);
+router.patch('/rooms/:id/status', protect, updateRoomStatus);
+router.patch('/rooms/:id/housekeeping', protect, updateHousekeepingStatus);
+router.post('/rooms/:id/maintenance', protect, addMaintenanceRequest);
+router.patch('/rooms/:id/maintenance/:requestId', protect, updateMaintenanceRequest);
+
+// ---------- Bookings and front desk ----------
+router.get('/bookings', protect, getBookings);
+router.route('/bookings/:id').get(protect, getBooking).delete(protect, authorize(...MANAGEMENT), deleteBooking);
+router.patch('/bookings/:id/status', protect, updateBookingStatus);
+router.patch('/bookings/:id/assign-room', protect, assignRoom);
+router.post('/bookings/:id/service-charge', protect, addServiceCharge);
+router.post('/bookings/:id/payments', protect, recordPayment);
+router.get('/bookings/:id/invoice', protect, generateInvoice);
+
+// ---------- Housekeeping ----------
 router.route('/housekeeping/tasks').get(protect, getTasks).post(protect, createTask);
-router.route('/housekeeping/tasks/:id').get(protect, getTask).delete(protect, deleteTask);
-router.route('/housekeeping/tasks/:id/assign').patch(protect, assignTask);
-router.route('/housekeeping/tasks/:id/status').patch(protect, updateTaskStatus);
-router.route('/housekeeping/tasks/:id/inspect').patch(protect, inspectTask);
+router.route('/housekeeping/tasks/:id').get(protect, getTask).delete(protect, authorize(...MANAGEMENT), deleteTask);
+router.patch('/housekeeping/tasks/:id/assign', protect, assignTask);
+router.patch('/housekeeping/tasks/:id/status', protect, updateTaskStatus);
+router.patch('/housekeeping/tasks/:id/inspect', protect, authorize(...MANAGEMENT), inspectTask);
 
-// Guest management routes
+// ---------- Guests ----------
 router.route('/guests').get(protect, getGuests).post(protect, createGuest);
 router.route('/guests/:id').get(protect, getGuest).put(protect, updateGuest);
-router.route('/guests/:id/bookings').get(protect, getGuestBookings);
-router.route('/guests/:id/loyalty/points').post(protect, addLoyaltyPoints);
-router.route('/guests/:id/loyalty/redeem').post(protect, redeemPoints);
+router.get('/guests/:id/bookings', protect, getGuestBookings);
+router.post('/guests/:id/loyalty/points', protect, authorize(...MANAGEMENT), addLoyaltyPoints);
+router.post('/guests/:id/loyalty/redeem', protect, redeemPoints);
 
-// Reports routes
-router.route('/reports/occupancy').get(protect, getOccupancyReport);
-router.route('/reports/revenue').get(protect, getRevenueReport);
-router.route('/reports/staff-performance').get(protect, authorize('Admin', 'Manager'), getStaffPerformanceReport);
-router.route('/reports/inventory').get(protect, authorize('Admin'), getInventoryReport);
-router.route('/reports/service-usage').get(protect, getServiceUsageReport);
-router.route('/reports/dashboard').get(protect, getDashboardStats);
+// ---------- Reports ----------
+router.get('/reports/dashboard', protect, getDashboardStats);
+router.get('/reports/occupancy', protect, authorize(...MANAGEMENT), getOccupancyReport);
+router.get('/reports/revenue', protect, authorize(...MANAGEMENT), getRevenueReport);
+router.get('/reports/service-usage', protect, authorize(...MANAGEMENT), getServiceUsageReport);
+router.get('/reports/staff-performance', protect, authorize(...MANAGEMENT), getStaffPerformanceReport);
+router.get('/reports/inventory', protect, authorize('Admin'), getInventoryReport);
 
-router.route('/services').post(protect, createService);
-router.route('/services/:id').put(protect, updateService).delete(protect, deleteService);
+// ---------- Services and content ----------
+router.post('/services', protect, authorize(...MANAGEMENT), createService);
+router.route('/services/:id')
+    .get(protect, getService)
+    .put(protect, authorize(...MANAGEMENT), updateService)
+    .delete(protect, authorize(...MANAGEMENT), deleteService);
+router.post('/services/:id/reviews', protect, addReview);
+router.patch('/services/:id/staff', protect, authorize(...MANAGEMENT), assignStaff);
 
-router.route('/schedules').get(protect, getSchedules).post(protect, createSchedule);
-router.route('/schedules/:id').delete(protect, deleteSchedule);
+router.get('/service-bookings', protect, getServiceBookings);
+router.get('/service-bookings/available-slots', protect, getAvailableTimeSlots);
+router.route('/service-bookings/:id').get(protect, getServiceBooking).put(protect, updateServiceBooking).delete(protect, authorize(...MANAGEMENT), deleteServiceBooking);
+router.patch('/service-bookings/:id/status', protect, updateServiceBookingStatus);
 
 router.route('/spa-gym').get(protect, getAppointments).post(protect, createAppointment);
-router.route('/spa-gym/:id').patch(protect, updateAppointment);
+router.patch('/spa-gym/:id', protect, updateAppointment);
 
-router.route('/posts').post(protect, createPost);
-router.route('/posts/:id').put(protect, updatePost).delete(protect, deletePost);
+router.post('/posts', protect, authorize(...MANAGEMENT), createPost);
+router.route('/posts/:id').put(protect, authorize(...MANAGEMENT), updatePost).delete(protect, authorize(...MANAGEMENT), deletePost);
+router.delete('/testimonials/:id', protect, authorize(...MANAGEMENT), deleteTestimonial);
 
-router.route('/gemini/welcome').post(protect, getWelcomeMessage);
-router.route('/gemini/insight').post(protect, getAdminInsight);
+// ---------- AI assistant ----------
+router.get('/gemini/status', protect, getAiStatus);
+router.post('/gemini/welcome', protect, aiLimiter, getWelcomeMessage);
+router.post('/gemini/insight', protect, aiLimiter, getAdminInsight);
 
-// Admin only routes
+// ---------- Staff and stock ----------
+router.route('/schedules').get(protect, getSchedules).post(protect, authorize(...MANAGEMENT), createSchedule);
+router.delete('/schedules/:id', protect, authorize(...MANAGEMENT), deleteSchedule);
+
 router.route('/employees').get(protect, authorize('Admin'), getEmployees).post(protect, authorize('Admin'), createEmployee);
 router.route('/employees/:id').get(protect, authorize('Admin'), getEmployee).put(protect, authorize('Admin'), updateEmployee).delete(protect, authorize('Admin'), deleteEmployee);
-router.route('/employees/:id/restore').patch(protect, authorize('Admin'), restoreEmployee);
-router.route('/employees/:id/reviews').post(protect, authorize('Admin'), addPerformanceReview);
+router.patch('/employees/:id/restore', protect, authorize('Admin'), restoreEmployee);
+router.post('/employees/:id/reviews', protect, authorize('Admin'), addPerformanceReview);
 
 router.route('/inventory').get(protect, authorize('Admin'), getInventory).post(protect, authorize('Admin'), createInventoryItem);
-router.route('/inventory/alerts').get(protect, authorize('Admin'), getLowStockAlerts);
-router.route('/inventory/export').get(protect, authorize('Admin'), exportToCSV);
+router.get('/inventory/alerts', protect, authorize('Admin'), getLowStockAlerts);
+router.get('/inventory/export', protect, authorize('Admin'), exportToCSV);
 router.route('/inventory/:id').get(protect, authorize('Admin'), getInventoryItem).patch(protect, authorize('Admin'), updateInventoryItem).delete(protect, authorize('Admin'), deleteInventoryItem);
 
-// Service routes
-router.route('/services/:id').get(protect, getService);
-router.route('/services/:id/reviews').post(protect, addReview);
-router.route('/services/:id/staff').patch(protect, authorize('Admin', 'Manager'), assignStaff);
-
-// Service booking routes
-router.route('/service-bookings').get(protect, getServiceBookings).post(protect, createServiceBooking);
-router.route('/service-bookings/available-slots').get(protect, getAvailableTimeSlots);
-router.route('/service-bookings/:id').get(protect, getServiceBooking).put(protect, updateServiceBooking).delete(protect, deleteServiceBooking);
-router.route('/service-bookings/:id/status').patch(protect, updateServiceBookingStatus);
-
-// Shift management routes (Admin only)
 router.route('/shifts').get(protect, getShifts).post(protect, authorize('Admin'), createShift);
 router.route('/shifts/:id').get(protect, getShift).put(protect, authorize('Admin'), updateShift).delete(protect, authorize('Admin'), deleteShift);
 
-// Payment routes
-router.route('/payments/intent').post(protect, createPaymentIntent);
-router.route('/payments/confirm').post(protect, confirmPayment);
-router.route('/payments/refund').post(protect, authorize('Admin'), processRefund);
-router.route('/payments/calculate').post(calculateBookingTotal);
-// Webhook needs raw body, handled differently in server.js
-router.route('/payments/webhook').post(handleWebhook);
+// ---------- Online payments (Stripe, optional) ----------
+router.post('/payments/intent', protect, createPaymentIntent);
+router.post('/payments/confirm', protect, confirmPayment);
+router.post('/payments/refund', protect, authorize('Admin'), processRefund);
+// Webhook needs the raw body; see server.js
+router.post('/payments/webhook', handleWebhook);
 
 module.exports = router;

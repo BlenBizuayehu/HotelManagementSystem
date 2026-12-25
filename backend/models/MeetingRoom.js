@@ -75,4 +75,6 @@ MeetingRoomSchema.index({ roomNumber: 1 });
 MeetingRoomSchema.index({ status: 1, capacity: 1 });
 MeetingRoomSchema.index({ floor: 1 });
 
+MeetingRoomSchema.plugin(require('../utils/demoSandbox').demoSandboxPlugin);
+
 module.exports = mongoose.model('MeetingRoom', MeetingRoomSchema);

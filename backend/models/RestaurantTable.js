@@ -49,4 +49,6 @@ RestaurantTableSchema.index({ tableNumber: 1 });
 RestaurantTableSchema.index({ restaurantName: 1, status: 1 });
 RestaurantTableSchema.index({ status: 1, capacity: 1 });
 
+RestaurantTableSchema.plugin(require('../utils/demoSandbox').demoSandboxPlugin);
+
 module.exports = mongoose.model('RestaurantTable', RestaurantTableSchema);

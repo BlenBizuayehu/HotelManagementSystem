@@ -20,6 +20,16 @@ const UserSchema = new mongoose.Schema({
     enum: ['Admin', 'Manager', 'Staff'],
     default: 'Staff'
   },
+  // Public portfolio demo account: every request runs in a per-visitor sandbox
+  // (see utils/demoSandbox.js) and the account is never locked out.
+  isDemo: {
+    type: Boolean,
+    default: false,
+  },
+  displayName: {
+    type: String,
+    trim: true,
+  },
   refreshToken: {
     type: String,
     select: false,

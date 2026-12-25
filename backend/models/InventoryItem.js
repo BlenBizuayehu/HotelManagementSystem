@@ -33,4 +33,6 @@ InventoryItemSchema.set('toObject', { virtuals: true });
 InventoryItemSchema.index({ name: 'text', category: 'text' });
 InventoryItemSchema.index({ category: 1, status: 1 });
 
+InventoryItemSchema.plugin(require('../utils/demoSandbox').demoSandboxPlugin);
+
 module.exports = mongoose.model('InventoryItem', InventoryItemSchema);

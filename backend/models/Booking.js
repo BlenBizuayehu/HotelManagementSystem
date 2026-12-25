@@ -60,6 +60,15 @@ const BookingSchema = new mongoose.Schema({
     paidAt: { type: Date },
     refundedAt: { type: Date },
     refundAmount: { type: Number, default: 0 },
+    // Payments recorded at the front desk (cash, card terminal, ...) or online.
+    payments: [{
+        amount: { type: Number, required: true, min: 0.01 },
+        method: { type: String, enum: ['Cash', 'Card', 'Online', 'Corporate Account', 'Loyalty Points'], default: 'Card' },
+        reference: String,
+        note: String,
+        paidAt: { type: Date, default: Date.now },
+        recordedBy: String
+    }],
     
     // Additional services and charges
     additionalServices: [{
@@ -100,7 +109,7 @@ const BookingSchema = new mongoose.Schema({
     },
     
     // Invoice
-    invoiceNumber: { type: String, unique: true },
+    invoiceNumber: { type: String, unique: true, sparse: true }, // sparse: bookings without an invoice yet must not collide on null
     invoiceGenerated: { type: Boolean, default: false },
     invoiceGeneratedAt: { type: Date },
     
@@ -170,24 +179,25 @@ BookingSchema.methods.calculateTotal = function() {
     total -= (this.discountAmount || 0);
     total -= (this.corporateDiscount || 0);
     
-    // Calculate tax
-    this.taxAmount = total * (this.taxRate || 0);
+    // Calculate tax (never on a negative amount)
+    total = Math.max(0, total);
+    this.taxAmount = Math.round(total * (this.taxRate || 0) * 100) / 100;
     total += this.taxAmount;
     
     this.totalAmount = Math.round(total * 100) / 100;
-    this.balanceAmount = this.totalAmount - (this.depositAmount || 0);
+    this.balanceAmount = Math.round((this.totalAmount - (this.depositAmount || 0)) * 100) / 100;
     
     return this.totalAmount;
 };
 
 // Indexes
-BookingSchema.index({ bookingReference: 1 });
 BookingSchema.index({ guestEmail: 1 });
 BookingSchema.index({ guestId: 1 });
 BookingSchema.index({ roomId: 1 });
 BookingSchema.index({ checkIn: 1, checkOut: 1 });
 BookingSchema.index({ status: 1 });
-BookingSchema.index({ invoiceNumber: 1 });
 BookingSchema.index({ createdAt: -1 });
+
+BookingSchema.plugin(require('../utils/demoSandbox').demoSandboxPlugin);
 
 module.exports = mongoose.model('Booking', BookingSchema);

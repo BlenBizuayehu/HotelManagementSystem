@@ -1,122 +1,98 @@
-const dotenv = require('dotenv');
-const connectDB = require('./config/db');
+// Demo data command line.
+//
+//   npm run seed                      Create or refresh the sample data (safe to repeat).
+//   npm run seed -- --check           Report what would need attention; writes nothing.
+//   npm run seed -- --sync-indexes    Also rebuild indexes whose definition changed.
+//   npm run seed:remove -- --yes      Remove sample records and the demo account only.
+//   npm run seed:purge -- --yes       Remove records created by demo visitors now
+//                                     (they also expire on their own).
+//
+// The seeder never deletes or edits records that it did not create. See services/demoSeed.js.
 
-// Load env vars
+const dotenv = require('dotenv');
 dotenv.config();
 
-const User = require('./models/User');
-const Post = require('./models/Post');
-const Room = require('./models/Room');
-const Service = require('./models/Service');
-const Employee = require('./models/Employee');
-const Shift = require('./models/Shift');
-const InventoryItem = require('./models/InventoryItem');
-const Testimonial = require('./models/Testimonial');
-const SpaGymAppointment = require('./models/SpaGymAppointment');
-const Guest = require('./models/Guest');
-const Booking = require('./models/Booking');
+const mongoose = require('mongoose');
+const { seedDemoData, removeDemoData, purgeSandboxes, checkIndexes, syncIndexes, DEMO_USERNAME, DEMO_PASSWORD } = require('./services/demoSeed');
 
-const users = require('./data/users');
-const posts = require('./data/posts');
-const demo = require('./data/demoData');
+const args = process.argv.slice(2);
+const has = (flag) => args.includes(flag);
+const log = (...parts) => console.log(...parts);
 
-// Collections this script owns. Re-running it replaces their contents.
-const collections = [User, Post, Room, Service, Employee, Shift, InventoryItem, Testimonial, SpaGymAppointment, Guest, Booking];
-
-const clearAll = async () => {
-  for (const model of collections) await model.deleteMany();
+const describeTarget = () => {
+  const conn = mongoose.connection;
+  return `database "${conn.name}" on ${conn.host}`;
 };
 
-const buildBooking = (plan, guests, rooms, index) => {
-  const [guestIdx, roomNumber, startOffset, nights, status, paymentStatus, numberOfGuests] = plan;
-  const guest = guests[guestIdx];
-  const room = rooms.find(r => r.roomNumber === roomNumber);
-  const checkIn = demo.daysFromNow(startOffset);
-  const checkOut = demo.daysFromNow(startOffset + nights);
-  const totalRoomCost = room.basePricePerNight * nights;
-  const taxAmount = Math.round(totalRoomCost * 0.1 * 100) / 100;
-  const totalAmount = totalRoomCost + taxAmount;
-  const serial = String(index + 1).padStart(4, '0');
-  const invoiced = ['Confirmed', 'Checked In', 'Checked Out'].includes(status);
-  return {
-    // Explicit references: the model derives these from the clock, which collides in a batch insert.
-    bookingReference: `BK-DEMO-${serial}`,
-    ...(invoiced ? { invoiceNumber: `INV-DEMO-${serial}` } : {}),
-    guestName: `${guest.firstName} ${guest.lastName}`,
-    guestEmail: guest.email,
-    guestPhone: guest.phone,
-    guestId: guest._id,
-    numberOfGuests,
-    itemName: room.name,
-    itemType: 'Room',
-    roomId: room._id,
-    roomNumber: room.roomNumber,
-    roomType: room.roomType,
-    checkIn,
-    checkOut,
-    nights,
-    status,
-    bookingSource: guestIdx % 2 === 0 ? 'Online' : 'Front Desk',
-    basePricePerNight: room.basePricePerNight,
-    totalRoomCost,
-    taxAmount,
-    totalAmount,
-    depositAmount: paymentStatus === 'Paid' ? totalAmount : paymentStatus === 'Partial' ? Math.round(totalAmount / 2) : 0,
-    paymentStatus,
-    paymentMethod: 'Card',
-  };
-};
-
-const importData = async () => {
-  try {
-    await clearAll();
-
-    await User.create(users);
-    await Post.create(posts);
-    await Shift.create(demo.shifts);
-    const rooms = await Room.create(demo.rooms);
-    await Service.create(demo.services);
-    await Employee.create(demo.employees);
-    await InventoryItem.create(demo.inventory);
-    await Testimonial.create(demo.testimonials);
-    await SpaGymAppointment.create(demo.spaAppointments);
-    const guests = await Guest.create(demo.guests);
-    await Booking.create(demo.bookingPlans.map((plan, i) => buildBooking(plan, guests, rooms, i)));
-
-    // Reflect current stays on the room board.
-    const occupied = demo.bookingPlans.filter(p => p[4] === 'Checked In').map(p => p[1]);
-    await Room.updateMany({ roomNumber: { $in: occupied } }, { status: 'Occupied' });
-
-    console.log('Demo data imported: users, rooms, services, staff, inventory, guests, bookings and more.');
-    const generated = users.generatedPasswords || {};
-    Object.keys(generated).forEach(name => {
-      console.log(`Generated password for "${name}": ${generated[name]}  (shown once, save it now)`);
-    });
-    console.log('Public read-only demo login: demo / Demo@1234');
-    process.exit();
-  } catch (error) {
-    console.error(`Error seeding data: ${error}`);
-    process.exit(1);
+const printReport = (report) => {
+  log(`Created ${report.created}, updated ${report.updated}.`);
+  if (report.skipped.length) {
+    log('Skipped:');
+    report.skipped.forEach(line => log(`  - ${line}`));
   }
 };
 
-const destroyData = async () => {
-  try {
-    await clearAll();
-    console.log('All seeded collections have been emptied.');
-    process.exit();
-  } catch (error) {
-    console.error(`Error destroying data: ${error}`);
+const main = async () => {
+  if (!process.env.MONGO_URI) {
+    console.error('MONGO_URI is not set. Copy backend/.env.example to backend/.env and fill it in.');
     process.exit(1);
   }
+  if (has('-d')) {
+    console.error('The old "-d" flag (which emptied whole collections) has been removed. Use "npm run seed:remove -- --yes", which removes sample records only.');
+    process.exit(1);
+  }
+
+  await mongoose.connect(process.env.MONGO_URI);
+  log(`Connected to ${describeTarget()}.`);
+
+  if (has('--remove-demo')) {
+    if (!has('--yes')) { console.error('Add --yes to confirm removing the sample records and the demo account.'); process.exit(1); }
+    const removed = await removeDemoData();
+    log('Removed sample records:', removed);
+    return;
+  }
+
+  if (has('--purge-sandboxes')) {
+    if (!has('--yes')) { console.error('Add --yes to confirm removing records created by demo visitors.'); process.exit(1); }
+    const removed = await purgeSandboxes();
+    log('Removed visitor sandbox records:', removed);
+    return;
+  }
+
+  const pending = await checkIndexes();
+  const needsDrop = pending.filter(p => p.toDrop && p.toDrop.length);
+  if (needsDrop.length) {
+    log('Indexes whose definition changed (will be dropped and rebuilt with --sync-indexes):');
+    needsDrop.forEach(p => log(`  ${p.model}: ${p.toDrop.join(', ')}`));
+  }
+  pending.filter(p => p.error).forEach(p => log(`  ${p.model}: could not compare indexes (${p.error})`));
+  const newIndexes = pending.reduce((sum, p) => sum + ((p.toCreate && p.toCreate.length) || 0), 0);
+  if (newIndexes) log(`${newIndexes} new index(es) will be created automatically.`);
+
+  if (has('--check')) {
+    log('Check only: nothing was written.');
+    return;
+  }
+
+  if (needsDrop.length && !has('--sync-indexes')) {
+    console.error('\nSome existing indexes differ from the schema (listed above). Rebuilding them drops and recreates those indexes; no documents are deleted.');
+    console.error('Run again with --sync-indexes to allow it. Nothing has been written.');
+    process.exit(1);
+  }
+  if (has('--sync-indexes')) {
+    log('Rebuilding indexes...');
+    await syncIndexes(log);
+  }
+
+  const report = await seedDemoData({ log });
+  printReport(report);
+  log(`Public demo login: ${DEMO_USERNAME} / ${DEMO_PASSWORD} (sandboxed; visitors cannot change sample data).`);
 };
 
-connectDB();
-
-// node seeder.js      -> import demo data (replaces existing data in the collections above)
-// node seeder.js -d   -> empty those collections
-if (process.argv[2] === '-d') {
-  destroyData();
-} else {
-  importData();
-}
+main()
+  .then(() => mongoose.disconnect())
+  .catch(async (error) => {
+    console.error(`Seeding failed: ${error.message}`);
+    await mongoose.disconnect().catch(() => {});
+    process.exit(1);
+  });

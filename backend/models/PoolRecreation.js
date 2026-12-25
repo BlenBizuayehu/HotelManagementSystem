@@ -93,4 +93,6 @@ const PoolRecreationSchema = new mongoose.Schema({
 PoolRecreationSchema.index({ type: 1, status: 1 });
 PoolRecreationSchema.index({ status: 1 });
 
+PoolRecreationSchema.plugin(require('../utils/demoSandbox').demoSandboxPlugin);
+
 module.exports = mongoose.model('PoolRecreation', PoolRecreationSchema);

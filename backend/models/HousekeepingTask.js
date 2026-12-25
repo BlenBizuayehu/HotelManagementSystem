@@ -72,4 +72,6 @@ HousekeepingTaskSchema.index({ status: 1 });
 HousekeepingTaskSchema.index({ scheduledFor: 1 });
 HousekeepingTaskSchema.index({ priority: 1, status: 1 });
 
+HousekeepingTaskSchema.plugin(require('../utils/demoSandbox').demoSandboxPlugin);
+
 module.exports = mongoose.model('HousekeepingTask', HousekeepingTaskSchema);

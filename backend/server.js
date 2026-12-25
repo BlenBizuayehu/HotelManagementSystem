@@ -1,12 +1,7 @@
-const express = require('express');
 const dotenv = require('dotenv');
-const helmet = require('helmet');
-const cors = require('cors');
-const connectDB = require('./config/db');
-const { apiLimiter, authLimiter } = require('./middleware/rateLimiter');
-
-// Load env vars
 dotenv.config();
+
+const connectDB = require('./config/db');
 
 // Pre-flight check for essential environment variables
 if (!process.env.MONGO_URI) {
@@ -21,96 +16,39 @@ if (!process.env.MONGO_URI) {
 }
 
 if (!process.env.API_KEY || process.env.API_KEY === 'YOUR_GEMINI_API_KEY_HERE') {
-    console.warn('\n\n--- WARNING: AI FEATURES DISABLED ---');
-    console.warn('The Gemini API_KEY is not configured in your .env file.');
-    console.warn('The AI Assistant and other generative features will not work.');
-    console.warn('To enable them, add your Google Gemini API key to the .env file.\n');
+    console.warn('AI features disabled: API_KEY (Google Gemini) is not configured.');
 }
-
 
 if (process.env.NODE_ENV === 'production' && !process.env.JWT_SECRET) {
     console.error('FATAL ERROR: JWT_SECRET must be set in production.');
     process.exit(1);
 }
 
-// Connect to database
-connectDB();
+const app = require('./app');
 
-const app = express();
+const start = async () => {
+    await connectDB();
 
-// Security headers
-app.use(helmet({
-  contentSecurityPolicy: {
-    directives: {
-      defaultSrc: ["'self'"],
-      styleSrc: ["'self'", "'unsafe-inline'"],
-      scriptSrc: ["'self'"],
-      imgSrc: ["'self'", "data:", "https:"],
-    },
-  },
-  hsts: {
-    maxAge: 31536000,
-    includeSubDomains: true,
-    preload: true,
-  },
-}));
-
-// Allowed browser origins. Set CORS_ORIGINS to a comma-separated list of exact
-// origins (for example your Vercel domain). Localhost is always allowed for development.
-const allowedOrigins = [
-  'http://localhost:3000',
-  'http://localhost:5173',
-  'https://hotel-management-system-one-psi.vercel.app',
-  ...(process.env.CORS_ORIGINS || '').split(',').map(o => o.trim()).filter(Boolean),
-];
-
-const corsOptions = {
-  origin: function (origin, callback) {
-    // allow requests with no origin (like curl or Postman)
-    if (!origin) return callback(null, true);
-    
-    // Check if origin matches any allowed origin (string or regex)
-    const isAllowed = allowedOrigins.some(allowed => {
-      if (typeof allowed === 'string') {
-        return allowed === origin;
-      } else if (allowed instanceof RegExp) {
-        return allowed.test(origin);
-      }
-      return false;
-    });
-    
-    if (isAllowed) {
-      callback(null, true);
-    } else {
-      console.warn(`CORS blocked origin: ${origin}`);
-      callback(new Error('Not allowed by CORS'));
+    // Optional: keep the demo's dates current. Free hosting restarts the server after idle
+    // periods, so refreshing on start keeps "today's arrivals" accurate. It only upserts
+    // sample records (demoSeed=true); see services/demoSeed.js.
+    if (process.env.DEMO_REFRESH_ON_START === 'true') {
+        try {
+            const { seedDemoData, checkIndexes } = require('./services/demoSeed');
+            const pending = (await checkIndexes()).filter(p => p.toDrop && p.toDrop.length);
+            if (pending.length) {
+                console.warn('Demo refresh skipped: indexes need rebuilding first. Run "npm run seed -- --sync-indexes" once.');
+            } else {
+                const report = await seedDemoData({ log: () => {}, createStaffAccounts: false });
+                console.log(`Demo data refreshed (created ${report.created}, updated ${report.updated}, skipped ${report.skipped.length}).`);
+            }
+        } catch (err) {
+            console.error('Demo refresh failed:', err.message);
+        }
     }
-  },
-  credentials: true,
+
+    const PORT = process.env.PORT || 5000;
+    app.listen(PORT, () => console.log(`Server running on port ${PORT}`));
 };
 
-
-
-app.use(cors(corsOptions));
-
-
-// Body parser (skip for webhook route)
-app.use('/api/payments/webhook', express.raw({ type: 'application/json' }));
-app.use(express.json());
-
-// Apply rate limiting to all API routes (except webhook)
-app.use('/api', (req, res, next) => {
-  if (req.path === '/payments/webhook') {
-    return next();
-  }
-  apiLimiter(req, res, next);
-});
-
-
-// Mount routers
-app.use('/api', require('./routes/api'));
-
-
-const PORT = process.env.PORT || 5000;
-
-app.listen(PORT, () => console.log(`Server running on port ${PORT}`));
+start();

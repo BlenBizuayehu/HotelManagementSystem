@@ -1,8 +1,71 @@
 const User = require('../models/User');
 const { generateToken, generateRefreshToken, verifyToken } = require('../utils/jwt');
+const { isValidSandboxId, newSandboxId, runInSandbox, SANDBOX_TTL_HOURS } = require('../utils/demoSandbox');
+const { ensureDemoStarterData } = require('../services/demoStarter');
+
+const publicUser = (user) => ({
+  id: user._id,
+  username: user.username,
+  role: user.role,
+  displayName: user.displayName || user.username,
+  isDemo: Boolean(user.isDemo),
+});
+
+// Issue tokens and store the refresh token. Demo users get a sandbox id inside both tokens.
+const issueSession = async (user, requestedSandboxId) => {
+  const extra = {};
+  if (user.isDemo) {
+    extra.sbx = isValidSandboxId(requestedSandboxId) ? requestedSandboxId : newSandboxId();
+  }
+  const token = generateToken(user._id, extra);
+  const refreshToken = generateRefreshToken(user._id, extra);
+
+  // The shared demo account is used by many visitors at once, so it does not keep a single
+  // stored refresh token (that would sign other visitors out). Its refresh tokens are
+  // stateless and bounded by JWT_REFRESH_EXPIRE.
+  if (!user.isDemo) {
+    user.refreshToken = refreshToken;
+    user.refreshTokenExpiry = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000); // 30 days
+    await user.save({ validateBeforeSave: false });
+  }
+
+  if (extra.sbx) {
+    await runInSandbox(extra.sbx, () => ensureDemoStarterData());
+  }
+
+  return {
+    token,
+    refreshToken,
+    user: publicUser(user),
+    ...(extra.sbx ? { demo: { sandboxId: extra.sbx, expiresInHours: SANDBOX_TTL_HOURS } } : {}),
+  };
+};
+
+// One-click entry to the portfolio demo. No password involved: the account is public and
+// every request it makes is confined to the visitor's sandbox.
+exports.demoLogin = async (req, res) => {
+  try {
+    const user = await User.findOne({ isDemo: true });
+    if (!user) {
+      return res.status(503).json({
+        success: false,
+        message: 'The demo account has not been set up yet. Run "npm run seed" on the server.',
+      });
+    }
+    const session = await issueSession(user, req.body && req.body.sandboxId);
+    res.status(200).json({ success: true, message: 'Welcome to the Elysian demo', ...session });
+  } catch (error) {
+    console.error(error);
+    res.status(500).json({ success: false, message: 'Could not start the demo session' });
+  }
+};
+
+exports.me = async (req, res) => {
+  res.json({ success: true, user: publicUser(req.user), sandboxId: req.sandboxId || null });
+};
 
 exports.login = async (req, res) => {
-  const { username, password } = req.body;
+  const { username, password, sandboxId } = req.body;
 
   if (!username || !password) {
     return res.status(400).json({
@@ -35,6 +98,12 @@ exports.login = async (req, res) => {
     const isMatch = await user.matchPassword(password);
 
     if (!isMatch) {
+      // The public demo account is never locked: anyone knows its username, so locking it
+      // would let one visitor shut the demo for everybody.
+      if (user.isDemo) {
+        return res.status(401).json({ success: false, message: 'Invalid credentials' });
+      }
+
       // Increment failed login attempts
       const updates = {
         $inc: { failedLoginAttempts: 1 },
@@ -60,26 +129,8 @@ exports.login = async (req, res) => {
       });
     }
 
-    // Generate tokens
-    const token = generateToken(user._id);
-    const refreshToken = generateRefreshToken(user._id);
-
-    // Save refresh token
-    user.refreshToken = refreshToken;
-    user.refreshTokenExpiry = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000); // 30 days
-    await user.save({ validateBeforeSave: false });
-
-    res.status(200).json({
-      success: true,
-      message: 'Login successful',
-      token,
-      refreshToken,
-      user: {
-        id: user._id,
-        username: user.username,
-        role: user.role,
-      },
-    });
+    const session = await issueSession(user, sandboxId);
+    res.status(200).json({ success: true, message: 'Login successful', ...session });
   } catch (error) {
     console.error(error);
     res.status(500).json({
@@ -100,7 +151,7 @@ exports.refreshToken = async (req, res) => {
   }
 
   try {
-    const decoded = verifyToken(refreshToken);
+    const decoded = verifyToken(refreshToken, 'refresh');
     if (!decoded) {
       return res.status(401).json({
         success: false,
@@ -109,8 +160,23 @@ exports.refreshToken = async (req, res) => {
     }
 
     const user = await User.findById(decoded.id).select('+refreshToken +refreshTokenExpiry');
+    if (!user) {
+      return res.status(401).json({ success: false, message: 'Invalid refresh token' });
+    }
 
-    if (!user || user.refreshToken !== refreshToken || user.refreshTokenExpiry < new Date()) {
+    if (user.isDemo) {
+      // Stateless for the shared demo account; keep the visitor's sandbox.
+      if (!isValidSandboxId(decoded.sbx)) {
+        return res.status(401).json({ success: false, message: 'Invalid refresh token' });
+      }
+      return res.status(200).json({
+        success: true,
+        token: generateToken(user._id, { sbx: decoded.sbx }),
+        refreshToken: generateRefreshToken(user._id, { sbx: decoded.sbx }),
+      });
+    }
+
+    if (user.refreshToken !== refreshToken || user.refreshTokenExpiry < new Date()) {
       return res.status(401).json({
         success: false,
         message: 'Invalid refresh token',
@@ -139,6 +205,9 @@ exports.refreshToken = async (req, res) => {
 
 exports.logout = async (req, res) => {
   try {
+    if (req.user.isDemo) {
+      return res.status(200).json({ success: true, message: 'Logged out successfully' });
+    }
     const user = await User.findById(req.user.id);
     user.refreshToken = undefined;
     user.refreshTokenExpiry = undefined;

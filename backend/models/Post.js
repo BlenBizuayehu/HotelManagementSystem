@@ -8,4 +8,6 @@ const PostSchema = new mongoose.Schema({
     isFeatured: { type: Boolean, default: false },
 }, { timestamps: true }); // Adds createdAt and updatedAt automatically
 
+PostSchema.plugin(require('../utils/demoSandbox').demoSandboxPlugin);
+
 module.exports = mongoose.model('Post', PostSchema);

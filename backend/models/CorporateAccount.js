@@ -68,4 +68,6 @@ CorporateAccountSchema.index({ companyName: 1 });
 CorporateAccountSchema.index({ email: 1 });
 CorporateAccountSchema.index({ status: 1 });
 
+CorporateAccountSchema.plugin(require('../utils/demoSandbox').demoSandboxPlugin);
+
 module.exports = mongoose.model('CorporateAccount', CorporateAccountSchema);

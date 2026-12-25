@@ -30,4 +30,6 @@ ServiceBookingSchema.index({ service: 1, bookingDate: 1 });
 ServiceBookingSchema.index({ status: 1, bookingDate: 1 });
 ServiceBookingSchema.index({ guestEmail: 1 });
 
+ServiceBookingSchema.plugin(require('../utils/demoSandbox').demoSandboxPlugin);
+
 module.exports = mongoose.model('ServiceBooking', ServiceBookingSchema);

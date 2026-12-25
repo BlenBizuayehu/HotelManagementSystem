@@ -3,7 +3,7 @@ const mongoose = require('mongoose');
 
 const RoomSchema = new mongoose.Schema({
     name: { type: String, required: true },
-    roomNumber: { type: String, required: true, unique: true }, // Specific room number (e.g., "101", "201A")
+    roomNumber: { type: String, required: true, trim: true }, // Specific room number (e.g., "101", "201A"); unique per sandbox, see index below
     roomType: { 
         type: String, 
         required: true,
@@ -89,7 +89,6 @@ const RoomSchema = new mongoose.Schema({
 });
 
 // Indexes for efficient queries
-RoomSchema.index({ roomNumber: 1 });
 RoomSchema.index({ status: 1, housekeepingStatus: 1 });
 RoomSchema.index({ roomType: 1, status: 1 });
 RoomSchema.index({ assignedHousekeeper: 1 });
@@ -139,5 +138,9 @@ RoomSchema.methods.updateStatusFromBooking = function(bookingStatus) {
 
 RoomSchema.set('toJSON', { virtuals: true });
 RoomSchema.set('toObject', { virtuals: true });
+
+RoomSchema.index({ roomNumber: 1, demoSessionId: 1 }, { unique: true });
+
+RoomSchema.plugin(require('../utils/demoSandbox').demoSandboxPlugin);
 
 module.exports = mongoose.model('Room', RoomSchema);

@@ -1,78 +1,70 @@
 const User = require('../models/User');
 const { verifyToken } = require('../utils/jwt');
+const { runInSandbox, isValidSandboxId } = require('../utils/demoSandbox');
 
-const DEMO_USERNAME = 'demo';
+const bearerToken = (req) => {
+  const header = req.headers.authorization || '';
+  return header.startsWith('Bearer ') ? header.slice(7) : null;
+};
+
+// Resolve the user for a request. Demo users always run inside their sandbox, so every
+// database read and write they trigger is scoped by the sandbox plugin on the models.
+const authenticate = async (req) => {
+  const token = bearerToken(req);
+  if (!token) return { error: 'Not authorized to access this route' };
+  const decoded = verifyToken(token, 'access');
+  if (!decoded) return { error: 'Invalid or expired token' };
+  const user = await User.findById(decoded.id);
+  if (!user) return { error: 'User not found' };
+  if (user.isDemo && !isValidSandboxId(decoded.sbx)) return { error: 'Invalid demo session. Please sign in again.' };
+  return { user, sandboxId: user.isDemo ? decoded.sbx : null };
+};
+
+const continueAs = (req, next, user, sandboxId) => {
+  req.user = user;
+  req.isDemo = Boolean(user && user.isDemo);
+  if (sandboxId) {
+    req.sandboxId = sandboxId;
+    return runInSandbox(sandboxId, () => next());
+  }
+  return next();
+};
 
 const protect = async (req, res, next) => {
-  let token;
-
-  if (
-    req.headers.authorization &&
-    req.headers.authorization.startsWith('Bearer')
-  ) {
-    token = req.headers.authorization.split(' ')[1];
-  }
-
-  if (!token) {
-    return res.status(401).json({
-      success: false,
-      message: 'Not authorized to access this route',
-    });
-  }
-
   try {
-    const decoded = verifyToken(token);
-
-    if (!decoded) {
-      return res.status(401).json({
-        success: false,
-        message: 'Invalid token',
-      });
+    const result = await authenticate(req);
+    if (result.error) {
+      return res.status(401).json({ success: false, message: result.error });
     }
-
-    const user = await User.findById(decoded.id);
-
-    if (!user) {
-      return res.status(401).json({
-        success: false,
-        message: 'User not found',
-      });
-    }
-
-    req.user = user;
-
-    // The public demo account can browse everything but cannot change data.
-    if (user.username === DEMO_USERNAME && process.env.DEMO_READ_ONLY !== 'false') {
-      const isRead = ['GET', 'HEAD', 'OPTIONS'].includes(req.method);
-      const isAllowedWrite = /\/(auth\/logout|gemini\/)/.test(req.originalUrl);
-      if (!isRead && !isAllowedWrite) {
-        return res.status(403).json({
-          success: false,
-          message: 'The demo account is read-only. Changes are disabled.',
-        });
-      }
-    }
-
-    next();
+    return continueAs(req, next, result.user, result.sandboxId);
   } catch (error) {
-    return res.status(401).json({
-      success: false,
-      message: 'Not authorized to access this route',
-    });
+    return res.status(401).json({ success: false, message: 'Not authorized to access this route' });
+  }
+};
+
+// For public routes that show more to signed-in staff (for example the room list).
+const optionalAuth = async (req, res, next) => {
+  if (!bearerToken(req)) return next();
+  try {
+    const result = await authenticate(req);
+    if (result.error) return next();
+    return continueAs(req, next, result.user, result.sandboxId);
+  } catch (error) {
+    return next();
   }
 };
 
 // Role-based access control
 const authorize = (...roles) => {
   return (req, res, next) => {
-    if (!roles.includes(req.user.role)) {
+    if (!req.user || !roles.includes(req.user.role)) {
       return res.status(403).json({
         success: false,
-        message: `User role ${req.user.role} is not authorized to access this route`,
+        message: `Your role (${req.user ? req.user.role : 'guest'}) cannot perform this action.`,
       });
     }
     next();
   };
 };
 
-module.exports = { protect, authorize };
+module.exports = { protect, optionalAuth, authorize };

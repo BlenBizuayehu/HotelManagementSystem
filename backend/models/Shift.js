@@ -1,7 +1,7 @@
 const mongoose = require('mongoose');
 
 const ShiftSchema = new mongoose.Schema({
-    name: { type: String, required: true, unique: true }, // e.g., "Morning Shift", "Evening Shift"
+    name: { type: String, required: true }, // e.g., "Morning Shift", "Evening Shift"
     startTime: { type: String, required: true }, // Format: "HH:MM" (24-hour format)
     endTime: { type: String, required: true }, // Format: "HH:MM" (24-hour format)
     description: { type: String }, // Optional description
@@ -34,5 +34,9 @@ ShiftSchema.set('toObject', { virtuals: true });
 
 // Index for active shifts
 ShiftSchema.index({ isActive: 1 });
+
+ShiftSchema.index({ name: 1, demoSessionId: 1 }, { unique: true });
+
+ShiftSchema.plugin(require('../utils/demoSandbox').demoSandboxPlugin);
 
 module.exports = mongoose.model('Shift', ShiftSchema);

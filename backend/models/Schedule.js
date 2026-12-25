@@ -11,4 +11,6 @@ const ScheduleSchema = new mongoose.Schema({
     },
 });
 
+ScheduleSchema.plugin(require('../utils/demoSandbox').demoSandboxPlugin);
+
 module.exports = mongoose.model('Schedule', ScheduleSchema);

@@ -44,4 +44,6 @@ ServiceSchema.pre('save', function(next) {
 ServiceSchema.index({ name: 'text', description: 'text', category: 'text' });
 ServiceSchema.index({ category: 1, isAvailable: 1 });
 
+ServiceSchema.plugin(require('../utils/demoSandbox').demoSandboxPlugin);
+
 module.exports = mongoose.model('Service', ServiceSchema);

@@ -3,6 +3,27 @@ const HousekeepingTask = require('../models/HousekeepingTask');
 const Room = require('../models/Room');
 const Employee = require('../models/Employee');
 const AuditLog = require('../models/AuditLog');
+const { saveUnlessShared } = require('../utils/demoSandbox');
+
+const TASK_TYPES = ['Checkout Clean', 'Stayover Clean', 'Deep Clean', 'Inspection', 'Maintenance Clean'];
+const PRIORITIES = ['Low', 'Medium', 'High', 'Urgent'];
+const NEXT_STATUS = {
+    'Pending': ['In Progress', 'Completed'],
+    'In Progress': ['Completed', 'Pending'],
+    'Completed': [],
+    'Inspected': [],
+    'Failed': ['In Progress', 'Completed'],
+};
+
+// Room side effects use saveUnlessShared: in the demo, protected sample rooms keep their
+// stored status and the room board follows the visitor's own tasks instead.
+const updateRoom = async (roomId, changes) => {
+    if (!roomId) return;
+    const room = await Room.findById(roomId);
+    if (!room) return;
+    Object.assign(room, changes);
+    await saveUnlessShared(room);
+};
 
 const logAudit = async (userId, username, role, action, entityType, entityId, changes = {}, status = 'Success') => {
     try {
@@ -49,24 +70,27 @@ exports.getTask = async (req, res) => {
 
 exports.createTask = async (req, res) => {
     try {
-        const taskData = req.body;
-        taskData.assignedBy = req.user._id;
-        
-        const task = await HousekeepingTask.create(taskData);
-        
-        // Update room housekeeping status
-        if (task.roomId) {
-            const room = await Room.findById(task.roomId);
-            if (room) {
-                room.housekeepingStatus = 'Needs Cleaning';
-                await room.save();
-            }
-        }
+        const { roomId, taskType, priority, assignedTo, notes, scheduledFor } = req.body;
+        const room = roomId && await Room.findById(roomId);
+        if (!room) return res.status(400).json({ message: 'Choose a room.' });
+        if (!TASK_TYPES.includes(taskType)) return res.status(400).json({ message: 'Choose a task type.' });
+
+        const task = await HousekeepingTask.create({
+            roomId: room._id,
+            roomNumber: room.roomNumber,
+            taskType,
+            priority: PRIORITIES.includes(priority) ? priority : 'Medium',
+            assignedTo: assignedTo || undefined,
+            assignedBy: req.user._id,
+            notes: notes ? String(notes).slice(0, 500) : undefined,
+            scheduledFor: scheduledFor ? new Date(scheduledFor) : new Date(),
+        });
+        await updateRoom(room._id, { housekeepingStatus: 'Needs Cleaning' });
         
         await logAudit(req.user._id, req.user.username, req.user.role, 'CREATE_HOUSEKEEPING_TASK', 'HousekeepingTask', task._id, {}, 'Success');
         res.status(201).json(task);
     } catch (err) {
-        res.status(400).json({ message: err.message });
+        res.status(err.status || 400).json({ message: err.message });
     }
 };
 
@@ -86,7 +110,7 @@ exports.assignTask = async (req, res) => {
         await logAudit(req.user._id, req.user.username, req.user.role, 'ASSIGN_HOUSEKEEPING_TASK', 'HousekeepingTask', task._id, { assignedTo }, 'Success');
         res.json(task);
     } catch (err) {
-        res.status(400).json({ message: err.message });
+        res.status(err.status || 400).json({ message: err.message });
     }
 };
 
@@ -97,6 +121,9 @@ exports.updateTaskStatus = async (req, res) => {
         if (!task) return res.status(404).json({ message: 'Task not found' });
         
         const oldStatus = task.status;
+        if (status !== oldStatus && !(NEXT_STATUS[oldStatus] || []).includes(status)) {
+            return res.status(400).json({ message: `A ${oldStatus.toLowerCase()} task cannot move to ${String(status).toLowerCase()}.` });
+        }
         task.status = status;
         
         if (status === 'In Progress' && !task.startedAt) {
@@ -109,19 +136,17 @@ exports.updateTaskStatus = async (req, res) => {
                 task.actualDuration = Math.round((task.completedAt - task.startedAt) / (1000 * 60));
             }
             
-            // Update room status
-            if (task.roomId) {
-                const room = await Room.findById(task.roomId);
-                if (room) {
-                    room.housekeepingStatus = 'Clean';
-                    room.lastCleaned = new Date();
-                    await room.save();
-                }
-            }
+            const room = task.roomId && await Room.findById(task.roomId);
+            await updateRoom(task.roomId, {
+                housekeepingStatus: 'Clean',
+                lastCleaned: new Date(),
+                ...(room && room.status === 'Cleaning' ? { status: 'Available' } : {}),
+            });
         }
+        if (status === 'In Progress') await updateRoom(task.roomId, { housekeepingStatus: 'In Progress' });
         
         if (checklist) task.checklist = checklist;
-        if (notes) task.notes = notes;
+        if (notes) task.notes = String(notes).slice(0, 500);
         
         await task.save();
         
@@ -132,7 +157,7 @@ exports.updateTaskStatus = async (req, res) => {
         
         res.json(task);
     } catch (err) {
-        res.status(400).json({ message: err.message });
+        res.status(err.status || 400).json({ message: err.message });
     }
 };
 
@@ -151,30 +176,24 @@ exports.inspectTask = async (req, res) => {
         task.inspectedBy = req.user._id;
         if (notes) task.notes = (task.notes || '') + '\nInspection: ' + notes;
         
-        // Update room status
-        if (task.roomId) {
-            const room = await Room.findById(task.roomId);
-            if (room) {
-                room.housekeepingStatus = passed ? 'Inspected' : 'Needs Cleaning';
-                await room.save();
-            }
-        }
+        await updateRoom(task.roomId, { housekeepingStatus: passed ? 'Inspected' : 'Needs Cleaning' });
         
         await task.save();
         res.json(task);
     } catch (err) {
-        res.status(400).json({ message: err.message });
+        res.status(err.status || 400).json({ message: err.message });
     }
 };
 
 exports.deleteTask = async (req, res) => {
     try {
-        const task = await HousekeepingTask.findByIdAndDelete(req.params.id);
+        const task = await HousekeepingTask.findById(req.params.id);
         if (!task) return res.status(404).json({ message: 'Task not found' });
+        await task.deleteOne();
         
         await logAudit(req.user._id, req.user.username, req.user.role, 'DELETE_HOUSEKEEPING_TASK', 'HousekeepingTask', task._id, {}, 'Success');
         res.json({ message: 'Task deleted' });
     } catch (err) {
-        res.status(500).json({ message: err.message });
+        res.status(err.status || 500).json({ message: err.message });
     }
 };
