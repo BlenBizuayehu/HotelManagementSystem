@@ -78,15 +78,33 @@ describe('Demo sandbox', () => {
     const seenByB = await api().get('/api/bookings').set(auth(visitorB));
     const idsB = new Set(seenByB.body.map(b => b._id));
     starters.forEach(b => expect(idsB.has(b._id)).toBe(false));
+
+    // Workable housekeeping tasks and a spa appointment of their own, too.
+    const HousekeepingTask = require('../../models/HousekeepingTask');
+    const ServiceBooking = require('../../models/ServiceBooking');
+    const sandboxId = visitorA.demo.sandboxId;
+    expect(await HousekeepingTask.countDocuments({ demoSessionId: sandboxId }).setOptions({ allSandboxes: true })).toBe(2);
+    expect(await ServiceBooking.countDocuments({ demoSessionId: sandboxId }).setOptions({ allSandboxes: true })).toBe(1);
+    const task = (await api().get('/api/housekeeping/tasks').set(auth(visitorA))).body.find(t => t.taskType === 'Inspection' && t.demoSessionId === sandboxId);
+    const started = await api().patch(`/api/housekeeping/tasks/${task._id}/status`).set(auth(visitorA)).send({ status: 'In Progress' });
+    expect(started.status).toBe(200);
   });
 
   it('runs check-in, payment and check-out on a starter booking', async () => {
     const list = await api().get('/api/bookings').set(auth(visitorA));
     const arrival = list.body.find(b => b.notes === 'demo-starter' && b.status === 'Confirmed');
 
+    const before = (await api().get('/api/reports/dashboard').set(auth(visitorA))).body;
     const checkIn = await api().patch(`/api/bookings/${arrival._id}/status`).set(auth(visitorA)).send({ status: 'Checked In' });
     expect(checkIn.status).toBe(200);
     expect(checkIn.body.status).toBe('Checked In');
+
+    // Dashboard figures follow the visitor's own check-in, and nobody else's.
+    const after = (await api().get('/api/reports/dashboard').set(auth(visitorA))).body;
+    const other = (await api().get('/api/reports/dashboard').set(auth(visitorB))).body;
+    expect(after.currentOccupancy).toBe(before.currentOccupancy + 1);
+    expect(after.todayCheckIns).toBe(before.todayCheckIns - 1);
+    expect(other.currentOccupancy).toBe(before.currentOccupancy);
 
     // The visitor's room board follows their check-in; another visitor's does not.
     const boardA = await api().get('/api/rooms').set(auth(visitorA));
@@ -98,6 +116,8 @@ describe('Demo sandbox', () => {
     const pay = await api().post(`/api/bookings/${arrival._id}/payments`).set(auth(visitorA)).send({ amount: checkIn.body.totalAmount, method: 'Card' });
     expect(pay.status).toBe(201);
     expect(pay.body.paymentStatus).toBe('Paid');
+    const takings = (await api().get('/api/reports/dashboard').set(auth(visitorA))).body.todayRevenue;
+    expect(takings).toBeCloseTo(after.todayRevenue + checkIn.body.totalAmount, 2);
 
     const checkOut = await api().patch(`/api/bookings/${arrival._id}/status`).set(auth(visitorA)).send({ status: 'Checked Out' });
     expect(checkOut.status).toBe(200);

@@ -3,12 +3,13 @@ const { runInSandbox, isValidSandboxId, newSandboxId } = require('../utils/demoS
 // In demo deployments (DEMO_MODE=true), anonymous visitors of the public website also work
 // inside a sandbox. The browser keeps a random sandbox id and sends it in X-Demo-Sandbox, so
 // a booking made on the website shows up for the same visitor after the demo login, and
-// never becomes shared data. Requests with a bearer token are handled by protect/optionalAuth.
+// never becomes shared data. Every request starts here, even one carrying a bearer token:
+// protect/optionalAuth then move a genuinely signed-in user into their own context, while a
+// missing, forged or expired token leaves the request confined like any anonymous visitor.
 const isDemoMode = () => process.env.DEMO_MODE === 'true';
 
 const publicSandbox = (req, res, next) => {
   if (!isDemoMode()) return next();
-  if ((req.headers.authorization || '').startsWith('Bearer ')) return next();
 
   const headerId = req.headers['x-demo-sandbox'];
   if (isValidSandboxId(headerId)) {

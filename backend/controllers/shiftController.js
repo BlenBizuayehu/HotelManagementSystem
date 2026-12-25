@@ -1,4 +1,5 @@
 const Shift = require('../models/Shift');
+const escapeRegex = (value) => String(value).slice(0, 60).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 exports.getShifts = async (req, res) => {
     try {
@@ -11,8 +12,8 @@ exports.getShifts = async (req, res) => {
 
         if (search) {
             query.$or = [
-                { name: { $regex: search, $options: 'i' } },
-                { description: { $regex: search, $options: 'i' } }
+                { name: new RegExp(escapeRegex(search), 'i') },
+                { description: new RegExp(escapeRegex(search), 'i') }
             ];
         }
 

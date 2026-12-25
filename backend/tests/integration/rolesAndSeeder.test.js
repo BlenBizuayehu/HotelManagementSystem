@@ -50,6 +50,12 @@ describe('Roles and tokens', () => {
     expect(res.body.totalRooms).toBe(12);
     expect(res.body.currentOccupancy).toBe(5);
     expect(res.body.todayCheckIns).toBe(3);
+    expect(res.body.todayCheckOuts).toBe(2);
+    expect(res.body.blockedRooms).toBe(1);
+    // 11 sellable rooms; tonight: 3 staying on + 3 arrivals + any upcoming overlap -> never more than sellable
+    expect(res.body.availableRooms).toBeGreaterThanOrEqual(0);
+    expect(res.body.availableRooms).toBeLessThanOrEqual(11 - 6);
+    expect(res.body.occupancyRate).toBeCloseTo((5 / 11) * 100, 1);
   });
 });
 

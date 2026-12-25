@@ -89,6 +89,41 @@ describe('Public website', () => {
     expect(theirs.body.some(b => b._id === booked.body._id)).toBe(false);
   });
 
+  it('cannot escape the sandbox with a forged or expired bearer token', async () => {
+    const forged = await api().post('/api/bookings').set('Authorization', 'Bearer not-a-real-token')
+      .send({ ...guest, guestEmail: 'forger@example.com', roomId: room._id, checkIn: day(80), checkOut: day(81) });
+    expect(forged.status).toBe(201);
+    const stored = await Booking.findById(forged.body._id).setOptions({ allSandboxes: true });
+    expect(stored.demoSessionId).toMatch(/^[a-f0-9]{32}$/); // throwaway sandbox, not shared data
+
+    const review = await api().post('/api/testimonials').set('Authorization', 'Bearer x.y.z')
+      .send({ name: 'Mallory', location: 'Nowhere', comment: 'Trying to post into shared data.', rating: 1 });
+    expect(review.status).toBe(201);
+    const shared = await api().get('/api/testimonials');
+    expect(shared.body.some(t => t._id === review.body._id)).toBe(false);
+  });
+
+  it('lets real staff work on shared data even when a sandbox header is present', async () => {
+    const sandboxId = crypto.randomBytes(16).toString('hex');
+    const res = await api().post('/api/bookings').set(auth(admin)).set('X-Demo-Sandbox', sandboxId)
+      .send({ ...guest, guestEmail: 'walkin@example.com', roomId: room._id, checkIn: day(90), checkOut: day(91), status: 'Confirmed', bookingSource: 'Front Desk' });
+    expect(res.status).toBe(201);
+    const stored = await Booking.findById(res.body._id).setOptions({ allSandboxes: true });
+    expect(stored.demoSessionId ?? null).toBeNull(); // shared record (unset counts as shared)
+    expect(stored.status).toBe('Confirmed');
+  });
+
+  it('shows a signed-in demo visitor their own sandbox on public pages', async () => {
+    const visitor = await demoSession();
+    const review = await api().post('/api/testimonials').set(auth(visitor))
+      .send({ name: 'Visitor', location: 'Lisbon', comment: 'Testing the public form while signed in.', rating: 4 });
+    expect(review.status).toBe(201);
+    const mine = await api().get('/api/testimonials').set(auth(visitor));
+    const anonymous = await api().get('/api/testimonials');
+    expect(mine.body.some(t => t._id === review.body._id)).toBe(true);
+    expect(anonymous.body.some(t => t._id === review.body._id)).toBe(false);
+  });
+
   it('validates public testimonials and newsletter sign-ups', async () => {
     const bad = await api().post('/api/testimonials').send({ name: 'A', location: 'X', comment: 'short', rating: 9 });
     expect(bad.status).toBe(400);

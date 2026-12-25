@@ -1,5 +1,6 @@
 
 const Employee = require('../models/Employee');
+const escapeRegex = (value) => String(value).slice(0, 60).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 exports.getEmployees = async (req, res) => {
     try {
@@ -24,9 +25,9 @@ exports.getEmployees = async (req, res) => {
         // Search filter
         if (search) {
             query.$or = [
-                { name: { $regex: search, $options: 'i' } },
-                { department: { $regex: search, $options: 'i' } },
-                { 'contactInfo.email': { $regex: search, $options: 'i' } }
+                { name: new RegExp(escapeRegex(search), 'i') },
+                { department: new RegExp(escapeRegex(search), 'i') },
+                { 'contactInfo.email': new RegExp(escapeRegex(search), 'i') }
             ];
         }
 

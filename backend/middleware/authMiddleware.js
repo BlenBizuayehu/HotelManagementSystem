@@ -20,6 +20,8 @@ const authenticate = async (req) => {
   return { user, sandboxId: user.isDemo ? decoded.sbx : null };
 };
 
+// Signed-in requests always run in the user's own context: demo users in their sandbox,
+// real staff outside any sandbox (leaving one the public middleware may have opened).
 const continueAs = (req, next, user, sandboxId) => {
   req.user = user;
   req.isDemo = Boolean(user && user.isDemo);
@@ -27,7 +29,8 @@ const continueAs = (req, next, user, sandboxId) => {
     req.sandboxId = sandboxId;
     return runInSandbox(sandboxId, () => next());
   }
-  return next();
+  delete req.sandboxId;
+  return runInSandbox(null, () => next());
 };
 
 const protect = async (req, res, next) => {

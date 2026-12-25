@@ -1,5 +1,6 @@
 
 const InventoryItem = require('../models/InventoryItem');
+const escapeRegex = (value) => String(value).slice(0, 60).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 exports.getInventory = async (req, res) => {
     try {
@@ -20,9 +21,9 @@ exports.getInventory = async (req, res) => {
         // Search filter
         if (search) {
             query.$or = [
-                { name: { $regex: search, $options: 'i' } },
-                { category: { $regex: search, $options: 'i' } },
-                { 'supplier.name': { $regex: search, $options: 'i' } }
+                { name: new RegExp(escapeRegex(search), 'i') },
+                { category: new RegExp(escapeRegex(search), 'i') },
+                { 'supplier.name': new RegExp(escapeRegex(search), 'i') }
             ];
         }
 

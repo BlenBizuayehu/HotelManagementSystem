@@ -2,6 +2,8 @@
 const Service = require('../models/Service');
 const ServiceBooking = require('../models/ServiceBooking');
 
+const escapeRegex = (value) => String(value).slice(0, 60).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
 exports.getServices = async (req, res) => {
     try {
         const { category, search, isAvailable } = req.query;
@@ -9,10 +11,9 @@ exports.getServices = async (req, res) => {
 
         if (category) query.category = category;
         if (search) {
-            query.$or = [
-                { name: { $regex: search, $options: 'i' } },
-                { description: { $regex: search, $options: 'i' } }
-            ];
+            // Public endpoint: treat the search as plain text, never as a regular expression.
+            const pattern = new RegExp(escapeRegex(search), 'i');
+            query.$or = [{ name: pattern }, { description: pattern }];
         }
         if (isAvailable !== undefined) query.isAvailable = isAvailable === 'true';
 

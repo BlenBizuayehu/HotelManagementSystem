@@ -39,12 +39,13 @@ router.get('/health', (req, res) => {
 });
 
 // ---------- Public website ----------
+// optionalAuth: a signed-in demo visitor browsing the website keeps seeing their own sandbox.
 router.get('/rooms', optionalAuth, getRooms);
-router.get('/rooms/available', getAvailableRooms);
-router.get('/services', getServices);
-router.get('/posts', getPosts);
-router.route('/testimonials').get(getTestimonials).post(publicWriteLimiter, createTestimonial);
-router.post('/subscribe', publicWriteLimiter, subscribe);
+router.get('/rooms/available', optionalAuth, getAvailableRooms);
+router.get('/services', optionalAuth, getServices);
+router.get('/posts', optionalAuth, getPosts);
+router.route('/testimonials').get(optionalAuth, getTestimonials).post(publicWriteLimiter, optionalAuth, createTestimonial);
+router.post('/subscribe', publicWriteLimiter, optionalAuth, subscribe);
 router.post('/bookings', publicWriteLimiter, optionalAuth, validateBooking, createBooking);
 router.post('/service-bookings', publicWriteLimiter, optionalAuth, createServiceBooking);
 router.post('/payments/calculate', calculateBookingTotal);

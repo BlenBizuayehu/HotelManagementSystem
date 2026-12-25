@@ -12,6 +12,12 @@ exports.getOccupancyReport = async (req, res) => {
         const { startDate, endDate } = req.query;
         const start = startDate ? new Date(startDate) : new Date(new Date().setDate(new Date().getDate() - 30));
         const end = endDate ? new Date(endDate) : new Date();
+        if (Number.isNaN(start.getTime()) || Number.isNaN(end.getTime()) || end < start) {
+            return res.status(400).json({ message: 'Choose a valid date range.' });
+        }
+        if (end - start > 366 * 24 * 60 * 60 * 1000) {
+            return res.status(400).json({ message: 'Choose a period of one year or less.' });
+        }
         
         // Get total rooms
         const totalRooms = await Room.countDocuments();
@@ -32,11 +38,9 @@ exports.getOccupancyReport = async (req, res) => {
             date.setDate(date.getDate() + i);
             const dateStr = date.toISOString().split('T')[0];
             
-            const occupiedRooms = bookings.filter(booking => {
-                const checkIn = new Date(booking.checkIn);
-                const checkOut = new Date(booking.checkOut);
-                return date >= checkIn && date < checkOut;
-            }).length;
+            // A room counts for the night of this date when its stay covers the evening (20:00 UTC).
+            const evening = new Date(Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate(), 20));
+            const occupiedRooms = bookings.filter(booking => evening >= new Date(booking.checkIn) && evening < new Date(booking.checkOut)).length;
             
             occupancyByDay[dateStr] = {
                 occupied: occupiedRooms,
@@ -51,7 +55,9 @@ exports.getOccupancyReport = async (req, res) => {
             return sum + nights;
         }, 0);
         
-        const averageOccupancy = days > 0 ? (totalNights / (totalRooms * days) * 100).toFixed(2) : 0;
+        // Average of the daily rates (room-nights inside the period only).
+        const nightsInPeriod = Object.values(occupancyByDay).reduce((sum, d) => sum + d.occupied, 0);
+        const averageOccupancy = days > 0 && totalRooms > 0 ? (nightsInPeriod / (totalRooms * days) * 100).toFixed(2) : 0;
         
         res.json({
             period: { start, end },
@@ -75,7 +81,7 @@ exports.getRevenueReport = async (req, res) => {
         
         const bookings = await Booking.find({
             checkOut: { $gte: start, $lte: end },
-            status: { $in: ['Checked Out', 'Confirmed'] }
+            status: 'Checked Out' // realised revenue only
         });
         
         const revenueByPeriod = {};
@@ -284,77 +290,49 @@ exports.getServiceUsageReport = async (req, res) => {
     }
 };
 
+// Today's figures, derived from bookings by calendar day (UTC) rather than from stored room
+// flags, so they follow every check-in and check-out (including a demo visitor's own).
 exports.getDashboardStats = async (req, res) => {
     try {
-        const today = new Date();
-        today.setHours(0, 0, 0, 0);
-        const tomorrow = new Date(today);
-        tomorrow.setDate(tomorrow.getDate() + 1);
-        
-        // Today's check-ins
-        const todayCheckIns = await Booking.countDocuments({
-            checkIn: { $gte: today, $lt: tomorrow },
-            status: { $in: ['Confirmed', 'Pending'] }
-        });
-        
-        // Today's check-outs
-        const todayCheckOuts = await Booking.countDocuments({
-            checkOut: { $gte: today, $lt: tomorrow },
-            status: { $in: ['Checked In', 'Confirmed'] }
-        });
-        
-        // Current occupancy
-        const currentOccupancy = await Booking.countDocuments({
-            status: 'Checked In'
-        });
-        
-        // Total rooms
-        const totalRooms = await Room.countDocuments();
-        
-        // Available rooms
-        const availableRooms = await Room.countDocuments({
-            status: 'Available',
-            housekeepingStatus: 'Clean',
-            isMaintenanceBlocked: false
-        });
-        
-        // Pending bookings
-        const pendingBookings = await Booking.countDocuments({
-            status: 'Pending'
-        });
-        
-        // Today's revenue
-        const todayBookings = await Booking.find({
-            checkOut: { $gte: today, $lt: tomorrow },
-            status: 'Checked Out'
-        });
-        const todayRevenue = todayBookings.reduce((sum, b) => sum + (b.totalAmount || 0), 0);
-        
-        // Low stock items
-        const lowStockItems = await InventoryItem.countDocuments({
-            $or: [
-                { stock: { $lte: 0 } },
-                { $expr: { $lte: ['$stock', '$reorderThreshold'] } }
-            ]
-        });
-        
-        // Pending housekeeping tasks
+        const { startOfUtcDay, DAY_MS, ACTIVE_STATUSES } = require('../services/availability');
         const HousekeepingTask = require('../models/HousekeepingTask');
-        const pendingHousekeeping = await HousekeepingTask.countDocuments({
-            status: { $in: ['Pending', 'In Progress'] }
-        });
-        
+        const today = new Date(startOfUtcDay(new Date()));
+        const tomorrow = new Date(today.getTime() + DAY_MS);
+
+        const [rooms, arrivals, departures, inHouse, tonight, pendingBookings, paidToday, lowStockItems, pendingHousekeeping] = await Promise.all([
+            Room.find().select('status isMaintenanceBlocked'),
+            Booking.countDocuments({ checkIn: { $gte: today, $lt: tomorrow }, status: { $in: ['Confirmed', 'Pending'] } }),
+            Booking.countDocuments({ checkOut: { $lt: tomorrow }, status: 'Checked In' }),
+            Booking.find({ status: 'Checked In' }).select('roomId'),
+            // Rooms taken tonight: any active booking covering the night that starts today
+            Booking.find({ status: { $in: ACTIVE_STATUSES }, checkIn: { $lt: tomorrow }, checkOut: { $gt: new Date(today.getTime() + 12 * 60 * 60 * 1000) } }).select('roomId'),
+            Booking.countDocuments({ status: 'Pending' }),
+            Booking.find({ 'payments.paidAt': { $gte: today, $lt: tomorrow } }).select('payments'),
+            InventoryItem.countDocuments({ $or: [{ stock: { $lte: 0 } }, { $expr: { $lte: ['$stock', '$reorderThreshold'] } }] }),
+            HousekeepingTask.countDocuments({ status: { $in: ['Pending', 'In Progress'] } }),
+        ]);
+
+        const blocked = new Set(rooms.filter(r => r.isMaintenanceBlocked || ['Out of Order', 'Under Maintenance'].includes(r.status)).map(r => String(r._id)));
+        const sellable = rooms.length - blocked.size;
+        const occupiedRooms = new Set(inHouse.filter(b => b.roomId).map(b => String(b.roomId))).size;
+        const takenTonight = new Set(tonight.filter(b => b.roomId && !blocked.has(String(b.roomId))).map(b => String(b.roomId))).size;
+        const todayRevenue = paidToday.reduce((sum, b) => sum + b.payments
+            .filter(p => p.paidAt >= today && p.paidAt < tomorrow)
+            .reduce((s, p) => s + (p.amount || 0), 0), 0);
+
         res.json({
-            todayCheckIns,
-            todayCheckOuts,
-            currentOccupancy,
-            totalRooms,
-            availableRooms,
-            occupancyRate: totalRooms > 0 ? ((currentOccupancy / totalRooms) * 100).toFixed(2) : 0,
+            todayCheckIns: arrivals,
+            todayCheckOuts: departures,
+            currentOccupancy: inHouse.length,
+            occupiedRooms,
+            totalRooms: rooms.length,
+            blockedRooms: blocked.size,
+            availableRooms: Math.max(0, sellable - takenTonight),
+            occupancyRate: sellable > 0 ? Number(((occupiedRooms / sellable) * 100).toFixed(1)) : 0,
             pendingBookings,
-            todayRevenue,
+            todayRevenue: Math.round(todayRevenue * 100) / 100,
             lowStockItems,
-            pendingHousekeeping
+            pendingHousekeeping,
         });
     } catch (err) {
         res.status(500).json({ message: err.message });
